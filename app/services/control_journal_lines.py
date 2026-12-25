@@ -38,6 +38,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Iterable, Optional
 
+from sqlalchemy import func, not_, or_
 from sqlalchemy.orm import Session
 
 from app.models.transactions import Transaction, TransactionLine
@@ -104,6 +105,18 @@ def _lines(
         q = q.filter(Transaction.date <= as_of)
     if named_only:
         q = q.filter(_NAMED[party_of])
+    # The documents' own postings are most of a control account's lines and
+    # are dropped below; leave them out in SQL so they are never loaded as
+    # objects (same test as _is_document, NULL read as "").
+    source = func.coalesce(Transaction.source_type, "")
+    q = q.filter(
+        not_(
+            or_(
+                *(source.startswith(d, autoescape=True) for d in documents),
+                source.endswith("_void", autoescape=True),
+            )
+        )
+    )
     nets: dict[tuple[int, Optional[int]], Decimal] = defaultdict(lambda: ZERO)
     txns: dict[int, Transaction] = {}
     for line, txn in q.order_by(Transaction.date, Transaction.id, TransactionLine.id):
