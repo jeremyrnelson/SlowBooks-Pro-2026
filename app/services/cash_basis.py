@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import logging
 from decimal import Decimal
+from functools import wraps
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, select, text
 from sqlalchemy.orm import Session
 
 from app.models.accounts import AccountType
@@ -1626,6 +1627,40 @@ class _Progress:
         return True
 
 
+# One key per database for the passes that write cash lines in bulk.
+CASH_LINES_LOCK = 7264014
+
+
+def _one_at_a_time(fn):
+    """Let one process at a time run a bulk cash-line pass on a PostgreSQL
+    database. Every server worker runs the start-up passes, and "has this
+    payment got cash lines?" then "write them" is not atomic: two workers
+    both saw none and both wrote, doubling the cash-basis reports. The one
+    that waits finds the work done.
+
+    The lock is a session one on a connection of its own, because the passes
+    commit as they go and a transaction lock would be let go at the first
+    commit. SQLite runs one process and takes the plain path."""
+
+    @wraps(fn)
+    def locked(db: Session, *args, **kwargs):
+        engine = db.get_bind().engine
+        if engine.dialect.name != "postgresql":
+            return fn(db, *args, **kwargs)
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as conn:
+            key = {"key": CASH_LINES_LOCK}
+            conn.execute(text("SELECT pg_advisory_lock(:key)"), key)
+            try:
+                return fn(db, *args, **kwargs)
+            finally:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), key)
+
+    return locked
+
+
+@_one_at_a_time
 def backfill(db: Session, on_progress=None) -> dict:
     """Tag the accrual entries and write the cash lines of every payment
     that has none (#483). Idempotent: a second run finds nothing. Commits
@@ -1816,6 +1851,7 @@ def _payments_of(db: Session, document, invoice: bool) -> list[tuple]:
     return list(q.distinct().all())
 
 
+@_one_at_a_time
 def rewrite_retainage_cash_lines(db: Session, on_progress=None) -> dict:
     """Once per company file, after the upgrade to the 2.31.11 retainage rule
     (#778): rewrite the cash lines of every payment applied to an invoice or
