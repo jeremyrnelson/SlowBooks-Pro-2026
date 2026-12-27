@@ -6,7 +6,7 @@
 const EstimatesPage = {
     async render() {
         // every estimate, the first page at once (#1647)
-        const source = await listSource('/estimates');
+        const source = await listSource('/estimates?include_lines=false');
         const estimates = source.rows;
         const con = Terms.isConstruction();
         return renderListPage({

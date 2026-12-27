@@ -49,8 +49,8 @@ def test_the_page_reads_what_exists_and_shows_the_whole_vendor():
     details = _method(VENDORS, "async showDetails(id)")
     for call in (
         "API.get(`/vendors/${id}`)",
-        "fetchAllPages(`/bills?vendor_id=${id}`)",
-        "API.get(`/vendor-credits?vendor_id=${id}`)",
+        "fetchAllPages(`/bills?vendor_id=${id}&include_lines=false`)",
+        "API.get(`/vendor-credits?vendor_id=${id}&include_lines=false`)",
         "API.get(`/vendors/${id}/payment-history`)",  # #569
     ):
         assert call in details, call

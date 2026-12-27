@@ -97,8 +97,8 @@ test('a money-out line with nothing to match opens Pay bills and names it', asyn
     assert.equal(elements['feed-pay-open'].attrs['aria-expanded'], 'true');
     // the payee names no one: the only vendor with an open bill of 90.00 is picked
     assert.match(panel.innerHTML, /<option value="5" selected>Egg Farm/);
-    assert.ok(calls.pages.includes('/bills?open_only=true'));
-    assert.ok(calls.pages.includes('/bills?vendor_id=5&open_only=true'), 'its bills are fetched');
+    assert.ok(calls.pages.includes('/bills?open_only=true&include_lines=false'));
+    assert.ok(calls.pages.includes('/bills?vendor_id=5&open_only=true&include_lines=false'), 'its bills are fetched');
     assert.match(elements['feed-pay-docs'].innerHTML, /data-doc="21"[^>]*value="90.00"/);
 });
 
@@ -138,7 +138,7 @@ test('the vendor typed on the row still wins, with no guessing fetch', async () 
     BP._reviewLines = { 7: CHARGE };
     await BP.showMatch(7, 2);
     assert.match(elements['feed-pay-panel'].innerHTML, /<option value="4" selected>Parts</);
-    assert.ok(!calls.pages.includes('/bills?open_only=true'));
+    assert.ok(!calls.pages.includes('/bills?open_only=true&include_lines=false'));
 });
 
 test('with candidates the panel stays closed behind its button', async () => {
@@ -164,7 +164,7 @@ test('a money-in line opens Receive payment with the one customer owed that amou
     assert.equal(elements['feed-pay-panel'].hidden, false);
     // billed to the parent: the payment comes from the parent
     assert.match(elements['feed-pay-panel'].innerHTML, /<option value="8" selected>Corner Deli</);
-    assert.ok(calls.pages.includes('/invoices?open_only=true'));
+    assert.ok(calls.pages.includes('/invoices?open_only=true&include_lines=false'));
 });
 
 test('a range change keeps the focus on the range, not the vendor box', async () => {
@@ -198,8 +198,8 @@ test('the vendor the bank names beats another vendor with a bill of that amount'
     await BP.showMatch(7, 2);
     assert.match(elements['feed-pay-panel'].innerHTML, /<option value="3" selected>Parts Depot/);
     assert.doesNotMatch(elements['feed-pay-panel'].innerHTML, /value="5" selected/);
-    assert.ok(!calls.pages.includes('/bills?open_only=true'), 'a name match needs no fetch of every open bill');
-    assert.ok(calls.pages.includes('/bills?vendor_id=3&open_only=true'));
+    assert.ok(!calls.pages.includes('/bills?open_only=true&include_lines=false'), 'a name match needs no fetch of every open bill');
+    assert.ok(calls.pages.includes('/bills?vendor_id=3&open_only=true&include_lines=false'));
 });
 
 test('one open bill due exactly the line amount is the one filled, not the oldest', async () => {

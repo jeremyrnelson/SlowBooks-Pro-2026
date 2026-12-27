@@ -115,7 +115,7 @@ const FixedAssetsPage = {
     // (#1848): bills by number or vendor from the server, expenses by payee
     // or reference from the ones already read.
     async findDocuments(q) {
-        const bills = (await API.get(`/bills?search=${encodeURIComponent(q)}&limit=${FindOlder.FOUND}`))
+        const bills = (await API.get(`/bills?search=${encodeURIComponent(q)}&limit=${FindOlder.FOUND}&include_lines=false`))
             .filter(b => b.status !== 'void' && b.status !== 'draft');
         const words = q.toLowerCase();
         const expenses = (FixedAssetsPage._expenses || []).filter(x =>
@@ -129,8 +129,8 @@ const FixedAssetsPage = {
     async _acquisitionFields(includeInBooks) {
         const [banks, bills, expenses] = await Promise.all([
             API.get('/accounts?bank=1&active_only=true'),
-            API.get('/bills'),
-            API.get('/expenses'),
+            API.get('/bills?include_lines=false'),
+            API.get('/expenses?include_lines=false'),
         ]);
         const bankOpts = banks.map(a => `<option value="${a.id}">${accountLabel(a)}</option>`).join('');
         const liveBills = bills.filter(b => b.status !== 'void' && b.status !== 'draft');

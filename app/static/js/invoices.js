@@ -305,7 +305,7 @@ const InvoicesPage = {
         // Sales receipts are invoices under the hood; they get their own
         // page, so keep them out of this list. The first page at once and
         // the rest in the background (#1647; issue #191 is why every row).
-        const source = await listSource('/invoices?is_sales_receipt=false');
+        const source = await listSource('/invoices?is_sales_receipt=false&include_lines=false');
         const invoices = source.rows;
         return renderListPage({
             title: T('Invoices'),
@@ -1848,7 +1848,7 @@ const InvoicesPage = {
         if (!customer || !(limit > 0)) return true;
         let open = 0;
         try {
-            const invoices = await fetchAllPages(`/invoices?customer_id=${encodeURIComponent(customer.id)}&open_only=true`);
+            const invoices = await fetchAllPages(`/invoices?customer_id=${encodeURIComponent(customer.id)}&open_only=true&include_lines=false`);
             invoices.forEach(i => {
                 if (i.status === 'void' || (editingId && String(i.id) === String(editingId))) return;
                 open += (parseFloat(i.balance_due) || 0) * (parseFloat(i.exchange_rate) || 1);

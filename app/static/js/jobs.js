@@ -701,7 +701,7 @@ const JobsPage = {
             // screen (and in the save), #1412
             API.get('/cost-codes?include_inactive=true'),
             API.get('/cost-types'),
-            API.get(`/estimates?customer_id=${job.customer_id}`).catch(() => []),
+            API.get(`/estimates?customer_id=${job.customer_id}&include_lines=false`).catch(() => []),
             Terms.isConstruction() ? API.get(`/change-orders/pending-summary?job_id=${job.id}`).catch(() => null) : null,
         ]);
         // One screen line stands for every row on its key: a code's rows
@@ -879,7 +879,7 @@ const JobsPage = {
         if (!TradePackages._list) await TradePackages.load();
         const [data, estimates, codes, accounts] = await Promise.all([
             API.get(`/jobs/${job.id}/contract`),
-            API.get(`/estimates?customer_id=${job.customer_id}`).catch(() => []),
+            API.get(`/estimates?customer_id=${job.customer_id}&include_lines=false`).catch(() => []),
             API.get('/cost-codes').catch(() => []),
             API.get('/accounts?active_only=true').catch(() => []),
         ]);

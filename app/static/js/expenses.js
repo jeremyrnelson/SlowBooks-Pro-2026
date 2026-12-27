@@ -13,7 +13,7 @@ const ExpensesPage = {
     _accounts: [],
 
     async render() {
-        const expenses = await API.get('/expenses');
+        const expenses = await API.get('/expenses?include_lines=false');
         let html = `
             <div class="page-header">
                 <h2>Expenses</h2>
@@ -61,7 +61,7 @@ const ExpensesPage = {
 
     // The account column: the one account, or how many a split spreads over.
     accountsText(x) {
-        const n = (x.lines || []).length;
+        const n = x.line_count || 0;
         return n > 1 ? `Split (${n} accounts)` : escapeHtml(x.expense_account_name || '');
     },
 

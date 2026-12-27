@@ -231,7 +231,7 @@ const LienPapers = {
         let bills = [];
         if (vendorId) {
             // bills that can't be read leave the box as it is, with the bill it holds
-            try { bills = await fetchAllPages(`/bills?vendor_id=${Number(vendorId)}`); } catch (e) { return; }
+            try { bills = await fetchAllPages(`/bills?vendor_id=${Number(vendorId)}&include_lines=false`); } catch (e) { return; }
         }
         // the form was closed or drawn again while the bills were read
         if (document.getElementById('lw-bill') !== sel) return;

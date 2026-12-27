@@ -4891,9 +4891,9 @@ const SettingsPage = {
             if (t.template_type === 'invoice') {
                 // Enough to pick one to preview against; the endpoint would
                 // otherwise return up to 500, each with its lines.
-                invoices = await API.get('/invoices?is_sales_receipt=false&limit=50');
+                invoices = await API.get('/invoices?is_sales_receipt=false&limit=50&include_lines=false');
             } else if (t.template_type === 'estimate') {
-                estimates = await API.get('/estimates?limit=50');
+                estimates = await API.get('/estimates?limit=50&include_lines=false');
             }
         } catch (err) { toast(err.message, 'error'); return; }
         openModal('Edit Email Template', `

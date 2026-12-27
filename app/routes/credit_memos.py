@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.database import get_db
 from app.models.transactions import Transaction
-from app.routes._helpers import clamp_pagination
+from app.routes._helpers import line_loader, clamp_pagination
 from app.models.credit_memos import (
     CreditMemo,
     CreditMemoLine,
@@ -66,6 +66,7 @@ router = APIRouter(prefix="/api/credit-memos", tags=["credit_memos"])
 def list_credit_memos(
     customer_id: int = None,
     status: str = None,
+    include_lines: bool = True,
     skip: int = 0,
     limit: int = 500,
     db: Session = Depends(get_db),
@@ -74,7 +75,7 @@ def list_credit_memos(
     # Eager-load .customer and .lines to avoid N+1 during model_validate.
     q = db.query(CreditMemo).options(
         joinedload(CreditMemo.customer),
-        selectinload(CreditMemo.lines),
+        line_loader(CreditMemo.lines, include_lines),
     )
     if customer_id:
         q = q.filter(CreditMemo.customer_id == customer_id)

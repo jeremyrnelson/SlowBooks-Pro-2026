@@ -4,13 +4,14 @@ from types import SimpleNamespace
 
 from fastapi import Depends, HTTPException
 from sqlalchemy import or_
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.exc import IntegrityError
 
 from app.services import whole_quantities
 from app.services.settings_service import default_sales_tax_rate
 from app.database import get_db
 from app.routes._helpers import (
+    line_loader,
     clamp_pagination,
     empty_tax_rate_is_zero,
     reject_null_updates,
@@ -86,6 +87,7 @@ def list_invoices(
     open_only: bool = False,
     billed_to: bool = False,
     search: str = None,
+    include_lines: bool = True,
     skip: int = 0,
     limit: int = 500,
     db: Session = Depends(get_db),
@@ -99,7 +101,9 @@ def list_invoices(
     never lost behind the newest page of paid ones (issue #191).
     billed_to, with customer_id: the invoices billed to that customer, its
     own and those of sub-customers billed with it (#638), what Receive
-    Payment offers a property."""
+    Payment offers a property.
+    include_lines=false: each invoice comes with an empty `lines`, and the
+    line items are not read; for a list that shows only the headers."""
     skip, limit = clamp_pagination(skip, limit)
     # Eager-load customer (used for customer_name) and lines (in the
     # response model). Without these, returning 500 invoices triggered
@@ -108,7 +112,7 @@ def list_invoices(
     q = db.query(Invoice).options(
         joinedload(Invoice.customer),
         joinedload(Invoice.contact),
-        selectinload(Invoice.lines),
+        line_loader(Invoice.lines, include_lines),
     )
     if status:
         q = q.filter(Invoice.status == status)

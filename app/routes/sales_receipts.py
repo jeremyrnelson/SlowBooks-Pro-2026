@@ -73,6 +73,7 @@ def walk_in_customer(db: Session) -> Customer:
 @router.get("", response_model=list[InvoiceResponse])
 def list_sales_receipts(
     customer_id: int = None,
+    include_lines: bool = True,
     skip: int = 0,
     limit: int = 500,
     db: Session = Depends(get_db),
@@ -81,7 +82,12 @@ def list_sales_receipts(
     list filtered to them, so an API client (or agent) can enumerate
     receipts without knowing the flag. Found missing by the BYO-AI seed."""
     return list_invoices(
-        customer_id=customer_id, is_sales_receipt=True, skip=skip, limit=limit, db=db
+        customer_id=customer_id,
+        is_sales_receipt=True,
+        include_lines=include_lines,
+        skip=skip,
+        limit=limit,
+        db=db,
     )
 
 

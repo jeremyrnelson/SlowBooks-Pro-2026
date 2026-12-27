@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.services.donor_documents import an_invoice
 from app.services.terminology import said, terms_from_db
 from app.database import get_db
-from app.routes._helpers import clamp_pagination
+from app.routes._helpers import line_loader, clamp_pagination
 from app.models.accounts import Account
 from app.models.payments import (
     Payment,
@@ -220,6 +220,7 @@ def _discounts(
 @router.get("", response_model=list[PaymentResponse])
 def list_payments(
     customer_id: int = None,
+    include_lines: bool = True,
     skip: int = 0,
     limit: int = 500,
     db: Session = Depends(get_db),
@@ -230,9 +231,14 @@ def list_payments(
 
     skip, limit = clamp_pagination(skip, limit)
     # Eager-load to avoid N+1 on .customer and .allocations during model_validate.
+    # a payment's lines are its allocations: include_lines=false leaves them
+    # out (what is left of each payment is read from the database either way)
+    allocations = line_loader(Payment.allocations, include_lines)
+    if include_lines:
+        allocations = allocations.joinedload(PaymentAllocation.invoice)
     q = db.query(Payment).options(
         joinedload(Payment.customer),
-        selectinload(Payment.allocations).joinedload(PaymentAllocation.invoice),
+        allocations,
         selectinload(Payment.ledger_applications)
         .joinedload(PaymentLedgerApplication.line)
         .joinedload(TransactionLine.transaction),

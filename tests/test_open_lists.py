@@ -106,20 +106,20 @@ def test_an_old_unpaid_bill_is_listed_open_only(client, db_session):
 
 def test_every_screen_that_applies_money_reads_every_open_page():
     uses = {
-        "batch_payments.js": ["fetchAllPages('/invoices?open_only=true')"],
-        "bills.js": ["fetchAllPages('/bills?open_only=true')"],
+        "batch_payments.js": ["fetchAllPages('/invoices?open_only=true&include_lines=false')"],
+        "bills.js": ["fetchAllPages('/bills?open_only=true&include_lines=false')"],
         # the customer's open invoices and those of sub-customers billed
         # with it (#638): the same pages, read whole
         "payments.js": [
-            "fetchAllPages(`/invoices?customer_id=${customerId}&open_only=true&billed_to=true`)"
+            "fetchAllPages(`/invoices?customer_id=${customerId}&open_only=true&billed_to=true&include_lines=false`)"
         ],
-        "credit_memos.js": ["&open_only=true&billed_to=true`)"],
+        "credit_memos.js": ["&open_only=true&billed_to=true&include_lines=false`)"],
         "vendor_credits.js": [
-            "fetchAllPages(`/bills?vendor_id=${vc.vendor_id}&open_only=true`)"
+            "fetchAllPages(`/bills?vendor_id=${vc.vendor_id}&open_only=true&include_lines=false`)"
         ],
         "invoices.js": [
-            "fetchAllPages(`/invoices?customer_id=${encodeURIComponent(customer.id)}&open_only=true`)",
-            "listSource('/invoices?is_sales_receipt=false')",
+            "fetchAllPages(`/invoices?customer_id=${encodeURIComponent(customer.id)}&open_only=true&include_lines=false`)",
+            "listSource('/invoices?is_sales_receipt=false&include_lines=false')",
         ],
     }
     for name, needles in uses.items():
@@ -128,7 +128,7 @@ def test_every_screen_that_applies_money_reads_every_open_page():
             assert needle in text, (name, needle)
     bills = (JS / "bills.js").read_text(encoding="utf-8")
     assert "API.get('/bills?status=unpaid')" not in bills
-    assert "listSource('/bills')" in bills
+    assert "listSource('/bills?include_lines=false')" in bills
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -181,7 +181,7 @@ def test_every_paged_list_reads_every_row():
         "payments.js": "'/payments'",
         "payroll.js": "'/payroll'",
         "bills.js": "'/bills'",
-        "invoices.js": "'/invoices?is_sales_receipt=false'",
+        "invoices.js": "'/invoices?is_sales_receipt=false&include_lines=false'",
     }
     for name, path in pages.items():
         text = (JS / name).read_text(encoding="utf-8")
@@ -195,4 +195,4 @@ def test_every_paged_list_reads_every_row():
     banking = (JS / "banking.js").read_text(encoding="utf-8")
     assert "review = await fetchAllPages(`/banking/transactions?" in banking
     customers = (JS / "customers.js").read_text(encoding="utf-8")
-    assert "fetchAllPages(`/payments?customer_id=${id}`)" in customers
+    assert "fetchAllPages(`/payments?customer_id=${id}&include_lines=false`)" in customers

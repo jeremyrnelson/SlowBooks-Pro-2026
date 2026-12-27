@@ -75,6 +75,8 @@ class ExpenseResponse(BaseModel):
     expense_account_id: Optional[int] = None
     expense_account_name: str = ""
     lines: list[ExpenseLineOut] = []
+    # how many lines there are, also where a list leaves `lines` out
+    line_count: int = 0
     paid_from_account_name: str = ""
     # the paid-from account and the header's class and job, which the form
     # fills in when it opens to change the expense (#689)

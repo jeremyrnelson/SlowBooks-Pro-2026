@@ -32,7 +32,7 @@ from app.models.vendor_credits import (
     VendorCreditLine,
     VendorCreditStatus,
 )
-from app.routes._helpers import clamp_pagination
+from app.routes._helpers import line_loader, clamp_pagination
 from app.schemas.vendor_credits import (
     VendorCreditApplicationCreate,
     VendorCreditCreate,
@@ -72,6 +72,7 @@ def _with_vendor_name(vc: VendorCredit) -> VendorCreditResponse:
 def list_vendor_credits(
     vendor_id: int = None,
     status: str = None,
+    include_lines: bool = True,
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
@@ -79,7 +80,7 @@ def list_vendor_credits(
     skip, limit = clamp_pagination(skip, limit)
     q = db.query(VendorCredit).options(
         joinedload(VendorCredit.vendor),
-        selectinload(VendorCredit.lines),
+        line_loader(VendorCredit.lines, include_lines),
     )
     if vendor_id:
         q = q.filter(VendorCredit.vendor_id == vendor_id)

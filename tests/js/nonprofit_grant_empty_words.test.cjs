@@ -271,7 +271,7 @@ for (const [mode, word, Word, person] of [
                 { id: 2, job_id: 5, status: 'approved', date: '2026-12-02', hours_regular: 1, hours_overtime: 0, hours_doubletime: 0 },
             ],
             '/jobs/5/budgets': [], '/cost-codes': [], '/cost-types': [],
-            '/estimates?customer_id=7': [{ id: 9, job_id: 5, estimate_number: 'E-9', date: '2026-11-01', total: 10 }],
+            '/estimates?customer_id=7&include_lines=false': [{ id: 9, job_id: 5, estimate_number: 'E-9', date: '2026-11-01', total: 10 }],
         });
         const page = load(ctx, 'jobs.js', 'JobsPage');
         page._job = { id: 5, customer_id: 7, name: 'Literacy' };

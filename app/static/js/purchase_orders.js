@@ -234,7 +234,7 @@ const PurchaseOrdersPage = {
         const [vendors, items, invoices] = await Promise.all([
             API.get('/vendors'),
             API.get('/items?active_only=true'),
-            API.get('/invoices?is_sales_receipt=false').catch(() => []),
+            API.get('/invoices?is_sales_receipt=false&include_lines=false').catch(() => []),
         ]);
         PurchaseOrdersPage._backToInvoice = (!id && preset && preset.invoice_id) || null;
         PurchaseOrdersPage._items = items;

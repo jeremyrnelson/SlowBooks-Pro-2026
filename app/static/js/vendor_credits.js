@@ -9,7 +9,7 @@
 const VendorCreditsPage = {
     async render() {
         // every vendor credit, the first page at once (#1647)
-        const source = await listSource('/vendor-credits');
+        const source = await listSource('/vendor-credits?include_lines=false');
         const credits = source.rows;
         return renderListPage({
             title: 'Vendor Credits',
@@ -283,7 +283,7 @@ const VendorCreditsPage = {
 
     async showApply(vcId) {
         const vc = await API.get(`/vendor-credits/${vcId}`);
-        const bills = await fetchAllPages(`/bills?vendor_id=${vc.vendor_id}&open_only=true`);
+        const bills = await fetchAllPages(`/bills?vendor_id=${vc.vendor_id}&open_only=true&include_lines=false`);
         const open = bills.filter(b => b.status !== 'void' && b.status !== 'paid' && parseFloat(b.balance_due) > 0);
 
         let rows = open.map(b => `

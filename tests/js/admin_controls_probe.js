@@ -235,7 +235,7 @@ const ANSWERS = {
   '/invoice-messages': [{ id: 1, name: 'Zelle', body: 'To pay by Zelle use pay@example.com.', is_default: true }],
   '/invoice-messages?kind=invoice': [{ id: 1, name: 'Zelle', body: 'To pay by Zelle use pay@example.com.', is_default: true }],
   '/email-templates/1': { id: 1, name: 'Invoice', template_type: 'invoice', subject_template: 'Invoice', body_template: '<p>Hello</p>' },
-  '/invoices?is_sales_receipt=false&limit=50': [{ id: 7, invoice_number: '1001', customer_name: 'Maple Street Cafe' }],
+  '/invoices?is_sales_receipt=false&limit=50&include_lines=false': [{ id: 7, invoice_number: '1001', customer_name: 'Maple Street Cafe' }],
   '/analytics/ai-config': {
     provider: 'anthropic', model: 'claude-sonnet', has_api_key: true, api_key_provider: 'anthropic',
     providers: [{ key: 'anthropic', label: 'Anthropic Claude' }],

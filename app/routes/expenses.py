@@ -108,6 +108,7 @@ def _serialize(
         payee=payee,
         vendor_id=vendor.id if vendor else None,
         expense_account_id=debit_line.account_id if debit_line else None,
+        line_count=len(debit_lines),
         lines=[
             ExpenseLineOut(
                 account_id=ln.account_id,
@@ -151,7 +152,9 @@ def _serialize(
 
 
 @router.get("", response_model=list[ExpenseResponse])
-def list_expenses(db: Session = Depends(get_db)):
+def list_expenses(include_lines: bool = True, db: Session = Depends(get_db)):
+    # include_lines=false: `lines` comes back empty and `line_count` says how
+    # many there are. The ledger lines are read either way, for the amount.
     # each expense's lines and their accounts come with it, and the vendors
     # in one more query, rather than a few queries per expense
     txns = (
@@ -168,7 +171,11 @@ def list_expenses(db: Session = Depends(get_db)):
         if vendor_ids
         else {}
     )
-    return [_serialize(t, db, t.id in voided, vendors) for t in txns]
+    rows = [_serialize(t, db, t.id in voided, vendors) for t in txns]
+    if not include_lines:
+        for row in rows:
+            row.lines = []
+    return rows
 
 
 @router.get("/{expense_id}", response_model=ExpenseResponse)

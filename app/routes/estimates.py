@@ -25,6 +25,7 @@ from app.routes.invoices.helpers import (
     resolve_line_taxable,
 )
 from app.routes._helpers import (
+    line_loader,
     clamp_pagination,
     empty_tax_rate_is_zero,
     refuse_unknown_filters,
@@ -438,6 +439,7 @@ def list_estimates(
     request: Request,
     status: str = None,
     customer_id: int = None,
+    include_lines: bool = True,
     skip: int = 0,
     limit: int = 500,
     db: Session = Depends(get_db),
@@ -446,7 +448,7 @@ def list_estimates(
     # Eager-load .customer and .lines to avoid N+1 during model_validate.
     q = db.query(Estimate).options(
         joinedload(Estimate.customer),
-        selectinload(Estimate.lines),
+        line_loader(Estimate.lines, include_lines),
     )
     if status:
         # "lost" is the bid log's word for a rejected estimate

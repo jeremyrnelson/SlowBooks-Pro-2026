@@ -293,7 +293,7 @@ test('the budget tab and the load-error link say grant on a nonprofit only', asy
     for (const [mode, word] of [['nonprofit', 'grant'], ['business', 'job'], ['construction', 'job']]) {
         const { context } = pageContext(mode, {
             '/jobs/1/budgets': [],
-            '/estimates?customer_id=7': [{ id: 2, estimate_number: 'E-2', date: '2026-11-01', total: 10, job_id: 1 }],
+            '/estimates?customer_id=7&include_lines=false': [{ id: 2, estimate_number: 'E-2', date: '2026-11-01', total: 10, job_id: 1 }],
         });
         context.JobsPage._job = { id: 1, customer_id: 7 };
         const budget = await context.JobsPage.budgetHtml();

@@ -6,7 +6,7 @@ const BillsPage = {
     async render() {
         // Every bill: the first page at once, the rest in the background
         // (#1647; issue #191 is why every row).
-        const source = await listSource('/bills');
+        const source = await listSource('/bills?include_lines=false');
         const bills = source.rows;
         return renderListPage({
             title: 'Bills (Accounts Payable)',
@@ -1217,7 +1217,7 @@ const BillsPage = {
         }
         const [vendors, bills, accounts, allAccounts] = await Promise.all([
             API.get('/vendors?active_only=true'),
-            fetchAllPages('/bills?open_only=true'),
+            fetchAllPages('/bills?open_only=true&include_lines=false'),
             API.get('/accounts?bank=1&active_only=true'),
             // where an early-payment discount we take posts (#664)
             API.get('/accounts?active_only=true'),

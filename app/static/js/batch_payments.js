@@ -5,7 +5,7 @@
 const BatchPaymentsPage = {
     async render() {
         const [invoices, accounts] = await Promise.all([
-            fetchAllPages('/invoices?open_only=true'),
+            fetchAllPages('/invoices?open_only=true&include_lines=false'),
             API.get('/accounts?account_type=asset'),
         ]);
         // A batch payment is in the home currency, so it pays home-currency

@@ -3613,7 +3613,7 @@ const BankingPage = {
         const known = new Set(parties.map(p => String(p.id)));
         const cents = Math.round((amount || 0) * 100);
         try {
-            const docs = await fetchAllPages(moneyIn ? '/invoices?open_only=true' : '/bills?open_only=true');
+            const docs = await fetchAllPages(moneyIn ? '/invoices?open_only=true&include_lines=false' : '/bills?open_only=true&include_lines=false');
             const who = new Set(docs
                 .filter(d => d.status !== 'void' && Math.round((parseFloat(d.balance_due) || 0) * 100) === cents)
                 .map(d => String(moneyIn ? (d.bill_to_customer_id || d.customer_id) : d.vendor_id)));
@@ -3644,8 +3644,8 @@ const BankingPage = {
         let docs;
         try {
             docs = ctx.moneyIn
-                ? await fetchAllPages(`/invoices?customer_id=${id}&open_only=true&billed_to=true`)
-                : await fetchAllPages(`/bills?vendor_id=${id}&open_only=true`);
+                ? await fetchAllPages(`/invoices?customer_id=${id}&open_only=true&billed_to=true&include_lines=false`)
+                : await fetchAllPages(`/bills?vendor_id=${id}&open_only=true&include_lines=false`);
         } catch (err) { toast(err.message, 'error'); return; }
         if (BankingPage._feedPayCtx !== ctx || party.value !== String(id)) return;
         docs = docs.filter(d => d.status !== 'void' && (parseFloat(d.balance_due) || 0) > 0)

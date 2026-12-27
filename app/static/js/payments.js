@@ -9,7 +9,7 @@
 const PaymentsPage = {
     async render() {
         // every payment, the first page at once (#1647)
-        const source = await listSource('/payments');
+        const source = await listSource('/payments?include_lines=false');
         return renderListPage({
             title: 'Payments',
             headerHtml: `<button class="btn btn-primary" ${App.shortcutAttrs('P', 'Record Payment')} onclick="PaymentsPage.showForm()">+ Record Payment</button>`,
@@ -460,7 +460,7 @@ const PaymentsPage = {
             return;
         }
         const [invoices, credits] = await Promise.all([
-            fetchAllPages(`/invoices?customer_id=${customerId}&open_only=true&billed_to=true`),
+            fetchAllPages(`/invoices?customer_id=${customerId}&open_only=true&billed_to=true&include_lines=false`),
             API.get(`/customers/${customerId}/credits`).catch(() => null),
         ]);
         // One payment is in one currency (the server refuses a mix), so the
@@ -835,7 +835,7 @@ const PaymentsPage = {
                 API.get(`/customers/${customerId}/credits`),
                 // a payment's credit, and a credit memo's, may go to a
                 // sub-customer billed with the customer (#638)
-                fetchAllPages(`/invoices?customer_id=${customerId}&open_only=true&billed_to=true`),
+                fetchAllPages(`/invoices?customer_id=${customerId}&open_only=true&billed_to=true&include_lines=false`),
             ]);
         } catch (err) { toast(err.message, 'error'); return; }
         const credit = credits.credits.find(c => c.kind === kind && c.id === creditId);

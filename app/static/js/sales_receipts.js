@@ -14,7 +14,7 @@ const SalesReceiptsPage = {
 
     async render() {
         // every receipt, the first page at once (#1647)
-        const source = await listSource('/sales-receipts');
+        const source = await listSource('/sales-receipts?include_lines=false');
         const receipts = source.rows;
         return renderListPage({
             title: T('Sales Receipts'),

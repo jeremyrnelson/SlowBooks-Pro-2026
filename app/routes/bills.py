@@ -17,7 +17,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
-from app.routes._helpers import clamp_pagination, reject_null_updates
+from app.routes._helpers import line_loader, clamp_pagination, reject_null_updates
 from app.routes.invoices.helpers import _due_date_from_terms, refuse_due_before_date
 from app.models.bills import Bill, BillLine, BillStatus
 from app.models.contacts import Vendor
@@ -75,6 +75,7 @@ def list_bills(
     status: str = None,
     open_only: bool = False,
     search: str = None,
+    include_lines: bool = True,
     skip: int = 0,
     limit: int = 500,
     db: Session = Depends(get_db),
@@ -90,7 +91,7 @@ def list_bills(
     # follow-up SELECTs through BillResponse.model_validate.
     q = db.query(Bill).options(
         joinedload(Bill.vendor),
-        selectinload(Bill.lines),
+        line_loader(Bill.lines, include_lines),
     )
     if vendor_id:
         q = q.filter(Bill.vendor_id == vendor_id)
@@ -122,8 +123,18 @@ def list_bills(
         carried_ap = get_ap_account_id(db)
     except Exception:
         carried_ap = None
+    if not include_lines:
+        # the carried-over check reads a bill's lines, and only a bill that
+        # posted nothing can be one: read the lines of just those
+        unposted = [b.id for b in bills if b.transaction_id is None]
+        if unposted:
+            db.query(Bill).options(selectinload(Bill.lines)).filter(
+                Bill.id.in_(unposted)
+            ).populate_existing().all()
     for b in bills:
         resp = BillResponse.model_validate(b)
+        if not include_lines:
+            resp.lines = []
         terms_reader.fill(resp, b)
         if b.vendor:
             resp.vendor_name = b.vendor.name

@@ -2,7 +2,7 @@ from decimal import Decimal
 from typing import Iterable, Type, TypeVar
 
 from fastapi import HTTPException, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload, selectinload
 
 from app.services.terminology import said
 from app.database import Base
@@ -13,6 +13,13 @@ T = TypeVar("T", bound=Base)
 def clamp_pagination(skip: int, limit: int, max_limit: int = 1000) -> tuple[int, int]:
     """Normalize list-endpoint paging params: skip >= 0, 1 <= limit <= max_limit."""
     return max(0, skip or 0), max(1, min(limit or max_limit, max_limit))
+
+
+def line_loader(relationship, include_lines: bool):
+    """How a list endpoint loads a document's lines: all of the page's in one
+    query, or, for include_lines=false, not at all (the list comes back with
+    an empty collection, for screens that show only the headers)."""
+    return selectinload(relationship) if include_lines else noload(relationship)
 
 
 def get_or_404(db: Session, model: Type[T], obj_id: int, name: str = None) -> T:

@@ -121,8 +121,8 @@ const VendorsPage = {
         try {
             [vendor, bills, credits, accounts, history] = await Promise.all([
                 API.get(`/vendors/${id}`),
-                fetchAllPages(`/bills?vendor_id=${id}`).catch(() => []),
-                API.get(`/vendor-credits?vendor_id=${id}`).catch(() => []),
+                fetchAllPages(`/bills?vendor_id=${id}&include_lines=false`).catch(() => []),
+                API.get(`/vendor-credits?vendor_id=${id}&include_lines=false`).catch(() => []),
                 API.get('/accounts').catch(() => []),
                 // every payment to the vendor, year to date (#569): bill
                 // payments, direct expenses and bank-feed entries (#491)
