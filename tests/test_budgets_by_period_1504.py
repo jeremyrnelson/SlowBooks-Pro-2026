@@ -611,9 +611,7 @@ def test_the_migration_is_the_head_on_the_review_row_cost_fields():
     script = ScriptDirectory.from_config(_cfg("sqlite://"))
     assert script.get_revision(REVISION).down_revision == BELOW
     # payment holds on bills (#1555) sits on this one and is the head
-    assert script.get_heads() == [
-        "a7c3e9f1b5d2"
-    ]  # foreign-key indexes on the large tables
+    assert script.get_heads() == ["c4b1a9d7e2f6"]  # the balance triggers
     assert script.get_revision("c2a7e4b9d1f3").down_revision == REVISION
 
 

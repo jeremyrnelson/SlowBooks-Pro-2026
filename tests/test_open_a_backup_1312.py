@@ -185,20 +185,6 @@ def test_a_sqlite_file_that_is_not_a_company_changes_nothing(data):
     assert _listed() == [] and _company_dir_files() == []
 
 
-def test_a_file_with_a_trigger_is_refused(data):
-    src = _company_file(
-        data.outside / "odd.db",
-        "Odd Books",
-        extra_sql=(
-            "CREATE TRIGGER t AFTER UPDATE ON alembic_version BEGIN "
-            "DELETE FROM accounts; END",
-        ),
-    )
-    out = _picker(src).open_backup("")
-    assert out["error"] == backup_files.NOT_A_BACKUP_MESSAGE
-    assert _listed() == [] and _company_dir_files() == []
-
-
 def test_a_backup_from_a_newer_version_is_refused_with_the_restores_sentence(data):
     src = _company_file(
         data.outside / "newer.db", "Harbor Light Bakery", revision="ffffffffffff"

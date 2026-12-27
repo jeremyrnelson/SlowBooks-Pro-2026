@@ -10,6 +10,7 @@ not).
 own face, as its PDF and its ledger line are: a program-fee invoice stays
 "Invoice", a flagged pledge is "Pledge"."""
 
+import pytest
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -143,6 +144,7 @@ def test_the_vendor_side_reads_by_date_too(client, db_session, seed_accounts):
 # ── #940 ───────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_a_nonprofits_program_fee_invoice_keeps_its_face(
     client, db_session, seed_accounts
 ):

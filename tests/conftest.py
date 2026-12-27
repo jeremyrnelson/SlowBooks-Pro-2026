@@ -667,6 +667,20 @@ def legacy_admin_token(db_session):
 
 
 @pytest.fixture
+def without_balance_triggers(db_session):
+    """For a test that needs stored balances their sources do not support, as
+    data from before the triggers can hold (app/models/balance_triggers.py)."""
+    from app.models import balance_triggers
+
+    balance_triggers.remove(db_session.connection())
+    db_session.commit()
+    yield
+    db_session.rollback()
+    balance_triggers.install(db_session.connection())
+    db_session.commit()
+
+
+@pytest.fixture
 def seed_accounts(db_session):
     """Seed the standard chart of accounts; returns dict keyed by account_number."""
     from app.models.accounts import Account, AccountType

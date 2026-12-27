@@ -587,9 +587,7 @@ def test_the_email_log_sender_migration(tmp_path):
     cfg.attributes["database_url"] = "sqlite:///" + db.as_posix()
     script = ScriptDirectory.from_config(cfg)
     assert script.get_revision("c894a1e7d2b3").down_revision == "b8640c3e4a5b"
-    assert script.get_heads() == [
-        "a7c3e9f1b5d2"
-    ]  # foreign-key indexes on the large tables
+    assert script.get_heads() == ["c4b1a9d7e2f6"]  # the balance triggers
     command.upgrade(cfg, "b8640c3e4a5b")  # the step below it
     with sqlite3.connect(db) as conn:
         conn.execute(

@@ -112,6 +112,32 @@ def _refuse_a_file_below_the_floor(connection) -> None:
         connection.rollback()
 
 
+def _lift_balance_triggers(connection) -> None:
+    """SQLite rebuilds a table to alter it, and the rename fails while a
+    trigger names that table: the balance triggers come off for the run."""
+    from app.models import balance_triggers
+
+    balance_triggers.remove(connection)
+    connection.commit()
+
+
+def _restore_balance_triggers(connection) -> None:
+    """Put them back if the database is at or past the revision that makes
+    them (not after a downgrade below it)."""
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    from app.models import balance_triggers
+
+    heads = MigrationContext.configure(connection).get_current_heads()
+    script = ScriptDirectory.from_config(config)
+    if heads and any(
+        r.revision == "c4b1a9d7e2f6" for r in script.iterate_revisions(heads, "base")
+    ):
+        balance_triggers.install(connection)
+    connection.commit()
+
+
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
@@ -156,10 +182,18 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         _refuse_a_file_below_the_floor(connection)
+        cmd = getattr(config.cmd_opts, "cmd", None) if config.cmd_opts else None
+        reading = bool(cmd) and getattr(cmd[0], "__name__", "") == "current"
+        lift = connection.dialect.name == "sqlite" and not reading
+        if lift:
+            _lift_balance_triggers(connection)
         context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
             context.run_migrations()
+
+        if lift:
+            _restore_balance_triggers(connection)
 
 
 if context.is_offline_mode():

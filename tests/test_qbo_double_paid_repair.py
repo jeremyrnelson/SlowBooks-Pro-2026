@@ -9,6 +9,7 @@ exact signature on invoices the import created and leaves every other
 invoice alone.
 """
 
+import pytest
 from datetime import date
 from decimal import Decimal
 
@@ -55,6 +56,7 @@ def _pay(db, customer, invoice, amount, *, voided=False):
     db.flush()
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_the_double_count_is_repaired_and_nothing_else_moves(db_session):
     db = db_session
     who = Customer(name="Harbor Light")

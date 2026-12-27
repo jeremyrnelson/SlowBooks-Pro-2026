@@ -202,9 +202,7 @@ def test_the_migration_adds_the_column_and_walks_back(tmp_path):
     cfg.attributes["database_url"] = "sqlite:///" + db.as_posix()
     script = ScriptDirectory.from_config(cfg)
     assert script.get_revision(REVISION).down_revision == "e1055c0de4a1"
-    assert script.get_heads() == [
-        "a7c3e9f1b5d2"
-    ]  # foreign-key indexes on the large tables
+    assert script.get_heads() == ["c4b1a9d7e2f6"]  # the balance triggers
     command.upgrade(cfg, "e1055c0de4a1")  # the step below it
     with sqlite3.connect(db) as conn:
         conn.execute(

@@ -294,3 +294,7 @@ from app.models.local_tax import (  # noqa: E402,F401
     LocalTaxRate,
     PayStubLocalTax,
 )
+
+# The triggers behind amount_paid / balance_due and amount_applied /
+# balance_remaining; importing it hooks them into create_all.
+from app.models import balance_triggers  # noqa: E402,F401

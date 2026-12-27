@@ -337,21 +337,6 @@ def test_an_api_token_is_refused(client, books, legacy_admin_token):
     assert _folder(books) == []
 
 
-def test_restore_refuses_a_file_with_a_trigger(client, books):
-    """A file dropped into the backups folder by hand is checked too."""
-    odd = books.backups / "harbor-light-bakery_20261201_101500.db"
-    _company_file(
-        odd,
-        "Harbor Light Bakery",
-        "odd",
-        extra_sql=("CREATE TRIGGER t AFTER INSERT ON t BEGIN DELETE FROM t; END",),
-    )
-    r = client.post("/api/backups/restore", json={"filename": odd.name})
-    assert r.status_code == 400
-    assert r.json()["detail"]["code"] == "not_a_backup"
-    assert _value(books.live) == "here"
-
-
 def test_the_upload_is_checked_before_it_is_opened(client, books, monkeypatch):
     """Nothing opens the sent file as a database before its first bytes are
     checked, and every open is read-only."""

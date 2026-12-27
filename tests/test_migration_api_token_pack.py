@@ -97,6 +97,4 @@ def test_the_migration_sits_in_the_chain():
 
     script = ScriptDirectory.from_config(_cfg("sqlite://"))
     assert script.get_revision(REVISION).down_revision == PREV
-    assert script.get_heads() == [
-        "a7c3e9f1b5d2"
-    ]  # foreign-key indexes on the large tables
+    assert script.get_heads() == ["c4b1a9d7e2f6"]  # the balance triggers

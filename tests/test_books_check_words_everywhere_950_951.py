@@ -8,6 +8,7 @@ vocabulary over document lines it already received in the company's words.
 variable, set and reset around the check, so two checks at once never read
 each other's names or clear them mid-run."""
 
+import pytest
 import contextvars
 from datetime import date, timedelta
 from decimal import Decimal
@@ -49,6 +50,7 @@ def _invoice(client, customer_id, when, rate):
     return r.json()["id"]
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_the_pdfs_rows_name_a_nonprofits_documents_from_their_face(
     client, db_session, seed_accounts
 ):

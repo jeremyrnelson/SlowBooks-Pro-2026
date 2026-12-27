@@ -6,6 +6,7 @@ the drift and — with apply_repairs — corrects only the header columns,
 never the line amounts.
 """
 
+import pytest
 from datetime import date
 from decimal import Decimal
 
@@ -115,6 +116,7 @@ def test_apply_repairs_writes_corrected_header(db_session, seed_customer):
     assert all(Decimal(str(l.amount)) == Decimal("49.99") for l in lines)
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_apply_respects_amount_paid_for_balance_due(db_session, seed_customer):
     """If the customer already paid against the (drifted) old total, the
     corrected balance_due is total - amount_paid, clamped at 0."""

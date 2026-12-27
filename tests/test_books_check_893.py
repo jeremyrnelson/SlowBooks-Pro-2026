@@ -277,6 +277,7 @@ def test_a_journal_entry_on_accounts_receivable_is_named(
     assert _names(rows["customer_balances"], "journal")
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_an_invoice_whose_balance_drifted_is_named(agreeing, db_session):
     inv = db_session.get(Invoice, agreeing["invoice2"])
     inv.balance_due = Decimal(str(inv.balance_due)) + Decimal("50")

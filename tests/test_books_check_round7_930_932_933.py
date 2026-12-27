@@ -13,6 +13,7 @@ which the type label then doubled.
 once, in Books Check itself, with the article made to fit ("a pledge", not
 "an pledge"), so the JSON, the window, the PDF and the CSV agree."""
 
+import pytest
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -131,6 +132,7 @@ def test_a_named_entry_dated_ahead_is_no_difference(client, db_session, seed_acc
     assert _all_pass(rows) == [], {k: rows[k]["sentence"] for k in _all_pass(rows)}
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_a_customer_whose_balance_drifted_is_named(client, db_session, seed_accounts):
     from app.models.invoices import Invoice, InvoiceStatus
 

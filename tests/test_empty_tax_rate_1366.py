@@ -118,6 +118,7 @@ def _stored_as_zero(db_session, table, doc_id):
     assert stored is not None and Decimal(str(stored)) == 0
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_an_invoice_with_an_empty_rate(
     client, db_session, seed_accounts, seed_customer, monkeypatch
 ):
@@ -297,6 +298,7 @@ def test_a_bill_with_an_empty_rate(client, db_session, seed_accounts, monkeypatc
     assert _money(paid["balance_due"]) == Decimal("600.00")
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 def test_a_credit_memo_with_an_empty_rate(
     client, db_session, seed_accounts, seed_customer, monkeypatch
 ):
@@ -389,6 +391,7 @@ def test_a_vendor_credit_with_an_empty_rate(client, db_session, seed_accounts):
     _ok(client.post(f"/api/vendor-credits/{replaced['id']}/void"))
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 @pytest.mark.parametrize(
     "path",
     [
@@ -451,6 +454,7 @@ _BASE = {
 }
 
 
+@pytest.mark.usefixtures("without_balance_triggers")
 @pytest.mark.parametrize(
     "table,column", [(t, c) for t, cols in _SIBLINGS.items() for c in cols]
 )

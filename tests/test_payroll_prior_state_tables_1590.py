@@ -305,9 +305,7 @@ def test_the_migration_is_the_head():
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(_cfg("unused.db"))
-    assert script.get_heads() == [
-        "a7c3e9f1b5d2"
-    ]  # foreign-key indexes on the large tables
+    assert script.get_heads() == ["c4b1a9d7e2f6"]  # the balance triggers
     assert script.get_revision("a7d4e2c9b315").down_revision == REVISION
     assert script.get_revision(REVISION).down_revision == BELOW
 

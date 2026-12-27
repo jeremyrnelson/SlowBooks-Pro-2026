@@ -237,10 +237,7 @@ def inspect(
                 pass  # an older SQLite: it has no such setting
             objects = conn.execute("SELECT type, name FROM sqlite_master").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            # SlowBooks Pro makes no triggers: a file with one is not its own
-            if any(kind == "trigger" for kind, _ in objects) or not (
-                required <= tables
-            ):
+            if not required <= tables:
                 raise BackupFileRefused(NOT_A_BACKUP_MESSAGE)
             checked = conn.execute("PRAGMA quick_check").fetchone()
             if not checked or checked[0] != "ok":
