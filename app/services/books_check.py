@@ -1349,7 +1349,12 @@ def check_sales_tax(db: Session, as_of: date, t) -> Check:
     start = min(docs_first, as_of)
     data = sales_tax_report(start, as_of, "accrual", db)
     ledger = data["ledger"] or {}
-    sub = _d(data["total_tax"]) - _d(ledger.get("payments"))
+    # the allowance kept (#1830) leaves 2200 along with the payment
+    sub = (
+        _d(data["total_tax"])
+        - _d(ledger.get("payments"))
+        - _d(ledger.get("collection_allowance"))
+    )
     ctl = _d(ledger.get("balance"))
     words = _account_words(db, tax_id)
 
@@ -1417,7 +1422,10 @@ def check_sales_tax(db: Session, as_of: date, t) -> Check:
             )
             if doc_id is None:
                 continue
-            tax = abs(_q(_d(item["tax_amount"])))
+            # the report states a credit memo's figures negated; an invoice
+            # whose returned lines outweigh its sales charges negative tax
+            sign = 1 if kind == "invoice" else -1
+            tax = sign * _q(_d(item["tax_amount"]))
             posted = _q(by_doc.get((kind, doc_id), ZERO))
             if tax != posted:
                 out.append(
