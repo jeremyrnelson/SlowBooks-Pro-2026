@@ -425,6 +425,12 @@ def _own_events():
         yield kept, columns
 
 
+# A new item holds no stock, whatever its INSERT says: stock arrives as
+# inventory movements, which the RUNNING rule above adds up. One typed on the
+# row as well would be counted twice.
+_NEW_ITEM = f"{PREFIX}items_start_empty"
+
+
 # ── SQLite ───────────────────────────────────────────────────────────────
 
 
@@ -493,6 +499,11 @@ def _sqlite() -> dict:
                 _when("sqlite", event, rows, run.columns, (), ""),
                 body,
             )
+    made[("trigger", _NEW_ITEM)] = (
+        f"CREATE TRIGGER {_NEW_ITEM} AFTER INSERT ON items FOR EACH ROW "
+        "WHEN NEW.quantity_on_hand <> 0 "
+        "BEGIN UPDATE items SET quantity_on_hand = 0 WHERE id = NEW.id; END"
+    )
     return made
 
 
@@ -620,6 +631,13 @@ def _postgresql() -> dict:
     for run in RUNNING:
         for key, sql in _pg_running(run).items():
             (functions if key[0] == "function" else triggers)[key] = sql
+    functions[("function", _NEW_ITEM)] = _function(
+        _NEW_ITEM, "", "trigger", "BEGIN NEW.quantity_on_hand := 0; RETURN NEW; END"
+    )
+    triggers[("trigger", _NEW_ITEM)] = (
+        f"CREATE TRIGGER {_NEW_ITEM} BEFORE INSERT ON items FOR EACH ROW "
+        f"EXECUTE FUNCTION {_NEW_ITEM}()"
+    )
     return {**functions, **triggers}
 
 

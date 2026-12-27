@@ -463,3 +463,30 @@ def _tables_of(view: str) -> set:
     for other in words & set(everything) - {view}:
         found |= _tables_of(other)
     return found
+
+
+def _new_item_starts_empty(books):
+    typed = books.add(Item, name="Ladder", item_type="PRODUCT", quantity_on_hand=4)
+    assert books.row(Item, typed) == (D(0),)
+    books.add(
+        InventoryMovement,
+        item_id=typed,
+        date=DAY,
+        movement_type="ADJUSTMENT",
+        quantity=2,
+    )
+    assert books.row(Item, typed) == (D(2),)
+
+
+def test_a_new_item_starts_empty_on_sqlite(tmp_path):
+    books = Books(f"sqlite:///{tmp_path / 'books.db'}")
+    with books.engine.begin() as conn:
+        db_definitions.install(conn)
+    _new_item_starts_empty(books)
+
+
+def test_a_new_item_starts_empty_on_postgresql(postgres_url):  # noqa: F811
+    books = Books(postgres_url)
+    with books.engine.begin() as conn:
+        db_definitions.install(conn)
+    _new_item_starts_empty(books)
