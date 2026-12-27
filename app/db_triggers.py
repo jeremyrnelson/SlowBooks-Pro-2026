@@ -429,6 +429,10 @@ def _own_events():
 # inventory movements, which the RUNNING rule above adds up. One typed on the
 # row as well would be counted twice.
 _NEW_ITEM = f"{PREFIX}items_start_empty"
+# Nor does a value written over it later stand: the quantity on hand is always
+# what the item's movements come to (the view sbp_item_on_hand).
+_HELD_ITEM = f"{PREFIX}items_on_hand_held"
+_ON_HAND = "(SELECT v.quantity FROM sbp_item_on_hand v WHERE v.item_id = NEW.id)"
 
 
 # ── SQLite ───────────────────────────────────────────────────────────────
@@ -503,6 +507,12 @@ def _sqlite() -> dict:
         f"CREATE TRIGGER {_NEW_ITEM} AFTER INSERT ON items FOR EACH ROW "
         "WHEN NEW.quantity_on_hand <> 0 "
         "BEGIN UPDATE items SET quantity_on_hand = 0 WHERE id = NEW.id; END"
+    )
+    made[("trigger", _HELD_ITEM)] = (
+        f"CREATE TRIGGER {_HELD_ITEM} AFTER UPDATE OF quantity_on_hand ON items "
+        f"FOR EACH ROW WHEN NEW.quantity_on_hand IS NOT {_ON_HAND} "
+        f"BEGIN UPDATE items SET quantity_on_hand = {_ON_HAND} "
+        "WHERE id = NEW.id; END"
     )
     return made
 
@@ -637,6 +647,16 @@ def _postgresql() -> dict:
     triggers[("trigger", _NEW_ITEM)] = (
         f"CREATE TRIGGER {_NEW_ITEM} BEFORE INSERT ON items FOR EACH ROW "
         f"EXECUTE FUNCTION {_NEW_ITEM}()"
+    )
+    functions[("function", _HELD_ITEM)] = _function(
+        _HELD_ITEM,
+        "",
+        "trigger",
+        f"BEGIN NEW.quantity_on_hand := {_ON_HAND}; RETURN NEW; END",
+    )
+    triggers[("trigger", _HELD_ITEM)] = (
+        f"CREATE TRIGGER {_HELD_ITEM} BEFORE UPDATE OF quantity_on_hand ON items "
+        f"FOR EACH ROW EXECUTE FUNCTION {_HELD_ITEM}()"
     )
     return {**functions, **triggers}
 

@@ -476,6 +476,8 @@ def _new_item_starts_empty(books):
         quantity=2,
     )
     assert books.row(Item, typed) == (D(2),)
+    books.set(Item, typed, quantity_on_hand=9)
+    assert books.row(Item, typed) == (D(2),)
 
 
 def test_a_new_item_starts_empty_on_sqlite(tmp_path):
