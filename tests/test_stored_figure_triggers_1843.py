@@ -492,3 +492,24 @@ def test_a_new_item_starts_empty_on_postgresql(postgres_url):  # noqa: F811
     with books.engine.begin() as conn:
         db_definitions.install(conn)
     _new_item_starts_empty(books)
+
+
+def _account_balance_is_held(books):
+    account = books.add(Account, name="Till", account_type="ASSET", balance=50)
+    assert books.row(Account, account) == (D(0),)
+    books.set(Account, account, balance=9)
+    assert books.row(Account, account) == (D(0),)
+
+
+def test_an_account_balance_is_held_on_sqlite(tmp_path):
+    books = Books(f"sqlite:///{tmp_path / 'books.db'}")
+    with books.engine.begin() as conn:
+        db_definitions.install(conn)
+    _account_balance_is_held(books)
+
+
+def test_an_account_balance_is_held_on_postgresql(postgres_url):  # noqa: F811
+    books = Books(postgres_url)
+    with books.engine.begin() as conn:
+        db_definitions.install(conn)
+    _account_balance_is_held(books)
