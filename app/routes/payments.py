@@ -109,12 +109,16 @@ def _response(
     refunds: list = None,
     returned=None,
     unapplied: Decimal = None,
+    discounts: list = None,
+    home: str = None,
+    discounted: set = None,
 ) -> PaymentResponse:
     """The payment as the screens read it: allocations by invoice NUMBER,
     and how much of it is not applied to any invoice or journal line yet (a
     credit the customer holds). Callers eager-load .allocations and their
-    invoices; a list passes each payment's `refunds`, its return and what is
-    left of it, read for the page at once."""
+    invoices; a list passes each payment's `refunds`, its return, what is
+    left of it and its `discounts`, plus `home` and `discounted` for
+    can_take_discount, all read for the page at once."""
     from sqlalchemy.orm import object_session
 
     from app.services import early_pay_discounts
@@ -128,7 +132,13 @@ def _response(
         model = by_id.get(a.id)
         if db is not None and model is not None:
             a.can_take_discount = early_pay_discounts.can_take_discount(
-                db, model.invoice, "invoice", payment, bool(model.from_remainder)
+                db,
+                model.invoice,
+                "invoice",
+                payment,
+                bool(model.from_remainder),
+                home=home,
+                discounted=discounted,
             )
     if refunds is None:
         refunds = (
@@ -152,7 +162,9 @@ def _response(
     if customer_name is None and payment.customer:
         customer_name = payment.customer.name
     resp.customer_name = customer_name
-    resp.discounts = _discounts(payment)
+    if discounts is None:
+        discounts = _discounts(db, [payment.id]).get(payment.id, [])
+    resp.discounts = discounts
     if payment.class_id and db is not None:
         from app.models.classes import TxnClass
 
@@ -161,27 +173,30 @@ def _response(
     return resp
 
 
-def _discounts(payment: Payment) -> list[PaymentDiscountResponse]:
-    """The early-payment discounts taken with the payment (#664): the
+def _discounts(
+    db: Session, payment_ids: list[int]
+) -> dict[int, list[PaymentDiscountResponse]]:
+    """The early-payment discounts taken with each payment (#664): the
     credit memos it posted, applied to their invoices."""
-    from sqlalchemy.orm import object_session
-
     from app.models.credit_memos import CreditMemo, CreditMemoStatus
 
-    db = object_session(payment)
-    if db is None:
-        return []
-    rows = []
+    if db is None or not payment_ids:
+        return {}
+    found: dict[int, list] = {}
     for cm in (
         db.query(CreditMemo)
+        .options(
+            selectinload(CreditMemo.original_invoice),
+            selectinload(CreditMemo.transaction).selectinload(Transaction.lines),
+        )
         .filter(
-            CreditMemo.discount_payment_id == payment.id,
+            CreditMemo.discount_payment_id.in_(payment_ids),
             CreditMemo.status != CreditMemoStatus.VOID,
         )
         .order_by(CreditMemo.id)
     ):
         inv = cm.original_invoice
-        rows.append(
+        found.setdefault(cm.discount_payment_id, []).append(
             PaymentDiscountResponse(
                 invoice_id=cm.original_invoice_id,
                 invoice_number=inv.invoice_number if inv else None,
@@ -199,7 +214,7 @@ def _discounts(payment: Payment) -> list[PaymentDiscountResponse]:
                 ),
             )
         )
-    return rows
+    return found
 
 
 @router.get("", response_model=list[PaymentResponse])
@@ -209,6 +224,10 @@ def list_payments(
     limit: int = 500,
     db: Session = Depends(get_db),
 ):
+    from app.models.payment_terms import PaymentTerm
+    from app.services import early_pay_discounts
+    from app.services.currency import home_currency
+
     skip, limit = clamp_pagination(skip, limit)
     # Eager-load to avoid N+1 on .customer and .allocations during model_validate.
     q = db.query(Payment).options(
@@ -233,15 +252,27 @@ def list_payments(
         refunds.setdefault(r.document_id, []).append(r)
     returns = returned_checks.live_returns(db, [p.id for p in payments])
     left = ledger_applications.unapplied(db, [p.id for p in payments])
-    return [
+    taken = _discounts(db, [p.id for p in payments])
+    home = home_currency(db)
+    discounted = early_pay_discounts.discounted_invoices(
+        db, [a.invoice_id for p in payments for a in p.allocations if a.invoice_id]
+    )
+    # held so that each invoice's db.get of its term is answered from the session
+    terms = db.query(PaymentTerm).all()
+    response = [
         _response(
             p,
             refunds=refunds.get(p.id, []),
             returned=returns.get(p.id),
             unapplied=left.get(p.id, Decimal("0")),
+            discounts=taken.get(p.id, []),
+            home=home,
+            discounted=discounted,
         )
         for p in payments
     ]
+    del terms
+    return response
 
 
 @router.get("/{payment_id}", response_model=PaymentResponse)
