@@ -241,16 +241,26 @@ def offers_discount(db: Session, doc) -> bool:
 
 
 def can_take_discount(
-    db: Session, doc, noun: str, payment, from_remainder: bool
+    db: Session,
+    doc,
+    noun: str,
+    payment,
+    from_remainder: bool,
+    *,
+    home: str = None,
+    discounted: set = None,
 ) -> bool:
     """Whether a payment's allocation may still take an early-payment
     discount (#665), so the view offers "Take discount" only where the click
     would go through: the document's terms offer one, none was taken on it,
     the money was not applied later from a remainder, the payment is not
-    void, and the document is neither void nor foreign-currency."""
+    void, and the document is neither void nor foreign-currency.
+
+    A list passes `home` (the home currency) and `discounted` (from
+    discounted_invoices), read once for the page."""
     from app.models.bills import BillStatus
     from app.models.invoices import INVOICE_NOT_POSTED
-    from app.services.currency import document_currency, home_currency
+    from app.services.currency import home_currency
 
     if doc is None or from_remainder or payment is None or payment.is_voided:
         return False
@@ -262,11 +272,30 @@ def can_take_discount(
     if noun == "bill" and getattr(doc, "on_hold", False):
         # a bill on payment hold is settled by no means (#1555)
         return False
-    if document_currency(doc, db) != home_currency(db):
+    if home is None:
+        home = home_currency(db)
+    if (getattr(doc, "currency", None) or home).upper() != home:
         return False
     if not offers_discount(db, doc):
         return False
+    if discounted is not None:
+        return doc.id not in discounted
     return _earlier_discount(db, doc, noun) is None
+
+
+def discounted_invoices(db: Session, invoice_ids) -> set:
+    """Which of these invoices already have a discount standing on them."""
+    from app.models.credit_memos import CreditMemo, CreditMemoStatus
+
+    ids = sorted(set(invoice_ids))
+    if not ids:
+        return set()
+    rows = db.query(CreditMemo.original_invoice_id).filter(
+        CreditMemo.original_invoice_id.in_(ids),
+        CreditMemo.discount_payment_id.isnot(None),
+        CreditMemo.status != CreditMemoStatus.VOID,
+    )
+    return {row[0] for row in rows}
 
 
 def _day(d) -> str:
