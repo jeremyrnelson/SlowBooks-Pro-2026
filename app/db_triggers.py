@@ -425,6 +425,22 @@ def _own_events():
         yield kept, columns
 
 
+# A new item holds no stock, whatever its INSERT says: stock arrives as
+# inventory movements, which the RUNNING rule above adds up. One typed on the
+# row as well would be counted twice.
+_NEW_ITEM = f"{PREFIX}items_start_empty"
+# Nor does a value written over it later stand: the quantity on hand is always
+# what the item's movements come to (the view sbp_item_on_hand).
+_HELD_ITEM = f"{PREFIX}items_on_hand_held"
+_ON_HAND = "(SELECT v.quantity FROM sbp_item_on_hand v WHERE v.item_id = NEW.id)"
+
+# An account's balance likewise: a new one starts at 0, and a value written
+# over it is replaced with what its ledger lines come to.
+_NEW_ACCOUNT = f"{PREFIX}accounts_start_empty"
+_HELD_ACCOUNT = f"{PREFIX}accounts_balance_held"
+_BALANCE = "(SELECT v.balance FROM sbp_account_balance v WHERE v.account_id = NEW.id)"
+
+
 # ── SQLite ───────────────────────────────────────────────────────────────
 
 
@@ -493,6 +509,29 @@ def _sqlite() -> dict:
                 _when("sqlite", event, rows, run.columns, (), ""),
                 body,
             )
+    made[("trigger", _NEW_ITEM)] = (
+        f"CREATE TRIGGER {_NEW_ITEM} AFTER INSERT ON items FOR EACH ROW "
+        "WHEN NEW.quantity_on_hand <> 0 "
+        "BEGIN UPDATE items SET quantity_on_hand = 0 WHERE id = NEW.id; END"
+    )
+    made[("trigger", _HELD_ITEM)] = (
+        f"CREATE TRIGGER {_HELD_ITEM} AFTER UPDATE OF quantity_on_hand ON items "
+        f"FOR EACH ROW WHEN NEW.quantity_on_hand IS NOT {_ON_HAND} "
+        f"BEGIN UPDATE items SET quantity_on_hand = {_ON_HAND} "
+        "WHERE id = NEW.id; END"
+    )
+    made[("trigger", _NEW_ACCOUNT)] = (
+        f"CREATE TRIGGER {_NEW_ACCOUNT} AFTER INSERT ON accounts FOR EACH ROW "
+        "WHEN NEW.balance IS NOT 0 "
+        "BEGIN UPDATE accounts SET balance = 0 WHERE id = NEW.id; END"
+    )
+    # SQLite cannot tell a direct write from the running total's, so each is
+    # checked against the sum
+    made[("trigger", _HELD_ACCOUNT)] = (
+        f"CREATE TRIGGER {_HELD_ACCOUNT} AFTER UPDATE OF balance ON accounts "
+        f"FOR EACH ROW WHEN NEW.balance IS NOT {_BALANCE} "
+        f"BEGIN UPDATE accounts SET balance = {_BALANCE} WHERE id = NEW.id; END"
+    )
     return made
 
 
@@ -620,6 +659,43 @@ def _postgresql() -> dict:
     for run in RUNNING:
         for key, sql in _pg_running(run).items():
             (functions if key[0] == "function" else triggers)[key] = sql
+    functions[("function", _NEW_ITEM)] = _function(
+        _NEW_ITEM, "", "trigger", "BEGIN NEW.quantity_on_hand := 0; RETURN NEW; END"
+    )
+    triggers[("trigger", _NEW_ITEM)] = (
+        f"CREATE TRIGGER {_NEW_ITEM} BEFORE INSERT ON items FOR EACH ROW "
+        f"EXECUTE FUNCTION {_NEW_ITEM}()"
+    )
+    functions[("function", _HELD_ITEM)] = _function(
+        _HELD_ITEM,
+        "",
+        "trigger",
+        f"BEGIN NEW.quantity_on_hand := {_ON_HAND}; RETURN NEW; END",
+    )
+    triggers[("trigger", _HELD_ITEM)] = (
+        f"CREATE TRIGGER {_HELD_ITEM} BEFORE UPDATE OF quantity_on_hand ON items "
+        f"FOR EACH ROW EXECUTE FUNCTION {_HELD_ITEM}()"
+    )
+    functions[("function", _NEW_ACCOUNT)] = _function(
+        _NEW_ACCOUNT, "", "trigger", "BEGIN NEW.balance := 0; RETURN NEW; END"
+    )
+    triggers[("trigger", _NEW_ACCOUNT)] = (
+        f"CREATE TRIGGER {_NEW_ACCOUNT} BEFORE INSERT ON accounts "
+        f"FOR EACH ROW EXECUTE FUNCTION {_NEW_ACCOUNT}()"
+    )
+    # depth 1 is a statement's own write. A deeper one is the running total
+    # moving, left alone so that posting does not add up the whole account
+    functions[("function", _HELD_ACCOUNT)] = _function(
+        _HELD_ACCOUNT,
+        "",
+        "trigger",
+        "BEGIN IF pg_trigger_depth() = 1 THEN "
+        f"NEW.balance := {_BALANCE}; END IF; RETURN NEW; END",
+    )
+    triggers[("trigger", _HELD_ACCOUNT)] = (
+        f"CREATE TRIGGER {_HELD_ACCOUNT} BEFORE UPDATE OF balance ON accounts "
+        f"FOR EACH ROW EXECUTE FUNCTION {_HELD_ACCOUNT}()"
+    )
     return {**functions, **triggers}
 
 
