@@ -15,11 +15,13 @@
 #     webhooks can't reach 127.0.0.1.
 # ============================================================================
 
+import logging
 import uuid
 from datetime import date as dt_date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from app.services.terminology import said
 from app.schemas.common import StrictModel
 from sqlalchemy.orm import Session
@@ -46,6 +48,8 @@ class PayoutRequest(StrictModel):
     net: Decimal
     fee: Decimal = Decimal("0")
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
 
@@ -124,7 +128,19 @@ def create_checkout(
         )
 
     base_url = str(request.base_url).rstrip("/")
-    checkout = provider.create_checkout(invoice, settings, base_url)
+    try:
+        checkout = provider.create_checkout(invoice, settings, base_url)
+    except ValueError as exc:
+        # the provider's refusal in our own words (never the provider's: a
+        # refused key is quoted in part in Stripe's)
+        logger.warning("%s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"{provider.display_name} could not open a checkout for this "
+                "invoice. Try again in a moment."
+            ),
+        )
 
     invoice.checkout_provider = provider.name
     invoice.checkout_external_id = checkout.external_id
@@ -134,6 +150,25 @@ def create_checkout(
     db.commit()
 
     return {"checkout_url": checkout.url}
+
+
+def _check_sent_invoice(db: Session, stripe_invoice_id: str) -> dict:
+    """A webhook named an invoice sent through Stripe Invoicing (#1692): ask
+    Stripe about it. One that is not ours is no error, so Stripe does not
+    send the event again."""
+    from app.models.stripe_invoices import StripeInvoice
+    from app.services import stripe_invoicing_sync
+
+    row = db.query(StripeInvoice).filter_by(stripe_invoice_id=stripe_invoice_id).first()
+    if row is None:
+        return {"status": "ignored"}
+    try:
+        stripe_invoicing_sync.check(db, db.get(Invoice, row.invoice_id))
+    except HTTPException:
+        # no key now, or one of the other kind: the event sent again would
+        # change nothing, and the invoice says what is wrong
+        return {"status": "not_checked"}
+    return {"status": "checked"}
 
 
 @router.post("/{provider_name}/webhook")
@@ -152,6 +187,8 @@ async def provider_webhook(
 
     if result is None:
         return {"status": "ignored"}
+    if result.status == "stripe_invoice":
+        return await run_in_threadpool(_check_sent_invoice, db, result.external_id)
     if result.status != "paid" or result.amount is None:
         return {"status": "ignored"}
 
@@ -211,7 +248,17 @@ def check_status(provider_name: str, invoice_id: int, db: Session = Depends(get_
     if db.query(Payment).filter(Payment.reference == external_id).first():
         return {"status": "already_processed", "provider_status": "paid"}
 
-    result = provider.poll_status(external_id, settings)
+    try:
+        result = provider.poll_status(external_id, settings)
+    except ValueError as exc:
+        logger.warning("%s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"{provider.display_name} could not be asked about this "
+                "payment. Try again in a moment."
+            ),
+        )
     if result.status == "paid" and result.amount is not None:
         recorded = record_provider_payment(
             db,

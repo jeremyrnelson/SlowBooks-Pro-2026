@@ -38,6 +38,7 @@ from app.services.state_tax.employer_share import (
 from app.services.email_pause import PAUSE_SETTINGS
 from app.services.settings_service import (
     ENCRYPTED_SETTINGS_KEYS,
+    FEED_STATE_KEYS,
     SECRET_PLACEHOLDER,
     TEST_ADDRESS_KEY,
     TEST_MODE_KEY,
@@ -143,9 +144,12 @@ ENUM_SETTINGS = {
     "warn_duplicate_check_number": frozenset({"true", "false"}),
     "warn_edit_transaction": frozenset({"true", "false"}),
     "inventory_refuse_oversell": frozenset({"true", "false"}),
+    "allow_fractional_quantities": frozenset({"true", "false"}),
+    "new_items_allow_fractional_quantities": frozenset({"true", "false"}),
     # SlowBooks Pro puts a Sub's bill on payment hold from the paperwork
     # facts (#1569, app/services/program_holds.py); off, it only suggests.
     "program_payment_holds": frozenset({"true", "false"}),
+    "stripe_invoicing_enabled": frozenset({"true", "false"}),
     "auto_enter_on_open": frozenset({"true", "false"}),
     "email_safe_mode_enabled": frozenset({"true", "false"}),
     # A kind of automatic email paused for the whole company (#1680).
@@ -992,6 +996,9 @@ def update_settings(
             continue
         if key in _OAUTH_MANAGED_KEYS:
             # set only by the sign-in routes above, never by a Save
+            continue
+        if key in FEED_STATE_KEYS:
+            # a bank feed's own state, written only by the feed's routes
             continue
         if key == "email_auth":
             # any capitalization of a known method; anything else is refused

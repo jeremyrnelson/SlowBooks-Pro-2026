@@ -544,6 +544,8 @@ class InvoiceResponse(BaseModel):
     no_online_payment: bool = Field(False, description=NO_ONLINE_PAYMENT_DESCRIPTION)
     payment_token: Optional[str] = None
     checkout_provider: Optional[str] = None
+    # Stripe's own number for an invoice sent through Stripe Invoicing (#1692)
+    stripe_invoice_number: Optional[str] = None
     lines: list[InvoiceLineResponse] = []
     # From the terms (#664): the early-payment discount the terms offer and
     # the last day to take it, as the document prints it; and a sentence
@@ -572,6 +574,15 @@ class InvoiceResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_serializer("payment_token")
+    def _payment_token(self, value):
+        # The token is the whole of the invoice's payment link, which a
+        # read-only or an accountant reader is refused (#822): they are not
+        # handed it here either.
+        from app.services.request_context import pay_link_hidden
+
+        return None if pay_link_hidden.get() else value
 
     @field_serializer("last_emailed_at")
     def _last_emailed_at(self, value):

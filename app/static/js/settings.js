@@ -522,6 +522,7 @@ const SettingsPage = {
         email_oauth_pending: 'a sign-in that was under way, under Email (SMTP): start it again',
         stripe_secret_key: 'the Stripe secret key, under Online Payments',
         stripe_webhook_secret: 'the Stripe webhook secret, under Online Payments',
+        stripe_invoicing_key: 'the Stripe Invoicing restricted key, under Online Payments',
         paypal_client_secret: 'the PayPal client secret, under Online Payments',
         square_access_token: 'the Square access token, under Online Payments',
         square_webhook_signature_key: 'the Square webhook signature key, under Online Payments',
@@ -831,6 +832,13 @@ const SettingsPage = {
         }
     },
 
+    // "New items allow fractional quantities" is asked only while "Allow
+    // fractional quantities" is on (#1885); hidden, it keeps what it was.
+    syncFractionalQuantities(box) {
+        const group = document.getElementById('new-items-fractional-group');
+        if (group) group.hidden = !box.checked;
+    },
+
     // A Transaction Warnings checkbox (#481): sent as "true" or "false"
     // (data-bool), off unless the setting says "true". `extra` is the
     // days box that finishes its sentence.
@@ -916,6 +924,7 @@ const SettingsPage = {
             SettingsPage.loadInstallApp();
             SettingsPage.loadMyPreferences();
             SettingsPage.loadUnreadableSecrets();
+            if (typeof StripeInvoicing !== 'undefined') StripeInvoicing.showMode();
             SettingsPage.loadEmailLog(true);
             if (typeof EmailSignIn !== 'undefined') EmailSignIn.mount(s);
             SettingsPage.loadFeatures();
@@ -1080,6 +1089,8 @@ const SettingsPage = {
                     <div class="settings-h-row"><h3 id="settings-h-invoice-defaults">${T('Invoice')} Defaults</h3>${hintList(`${T('Invoice')} Defaults`, [
                         { name: 'New lines and items are taxable', id: 'new-lines-taxable-help', text: `For a company that charges no sales tax. A line still takes its item's own setting, you can tick Tax on any line, and a tax-exempt ${T('customer')} is never charged.` },
                         { name: 'Refuse a sale of more than is on hand', id: 'inventory-refuse-oversell-help', text: `Off, ${Terms.text('an invoice or sales receipt')} that sells more of a stock item than is on hand is saved and the form says so; the count goes below zero until the receiving bill is entered. On, the sale is refused, naming the item and how many short.` },
+                        { name: 'Allow fractional quantities', id: 'allow-fractional-quantities-help', text: 'On, a line can carry part of an item, such as 2.5, unless the item itself says whole quantities only. Off, every quantity of every item is a whole number wherever it is entered. This includes services and hours billed, so 1.5 hours can no longer be entered. Quantities already saved are left as they are.' },
+                        { name: 'New items allow fractional quantities', id: 'new-items-fractional-help', text: 'What the Allow fractional quantities box on a new item starts as. Each item can be changed on its own form.' },
                     ])}</div>
                     <div class="form-grid">
                         <div class="form-group"><label>Default Terms</label>
@@ -1105,6 +1116,18 @@ const SettingsPage = {
                             <label for="inventory-refuse-oversell" style="font-weight:normal;">
                                 <input type="checkbox" id="inventory-refuse-oversell" name="inventory_refuse_oversell" value="true" data-bool aria-describedby="inventory-refuse-oversell-help" style="width:auto; vertical-align:middle; margin-right:6px;" ${s.inventory_refuse_oversell === 'true' ? 'checked' : ''}>
                                 Refuse a sale of more than is on hand
+                            </label>
+                        </div>
+                        <div class="form-group full-width">
+                            <label for="allow-fractional-quantities" style="font-weight:normal;">
+                                <input type="checkbox" id="allow-fractional-quantities" name="allow_fractional_quantities" value="true" data-bool aria-describedby="allow-fractional-quantities-help" aria-controls="new-items-fractional-group" style="width:auto; vertical-align:middle; margin-right:6px;" ${s.allow_fractional_quantities !== 'false' ? 'checked' : ''} onchange="SettingsPage.syncFractionalQuantities(this)">
+                                Allow fractional quantities
+                            </label>
+                        </div>
+                        <div class="form-group full-width" id="new-items-fractional-group" ${s.allow_fractional_quantities !== 'false' ? '' : 'hidden'}>
+                            <label for="new-items-fractional" style="font-weight:normal;">
+                                <input type="checkbox" id="new-items-fractional" name="new_items_allow_fractional_quantities" value="true" data-bool aria-describedby="new-items-fractional-help" style="width:auto; vertical-align:middle; margin-right:6px;" ${s.new_items_allow_fractional_quantities !== 'false' ? 'checked' : ''}>
+                                New items allow fractional quantities
                             </label>
                         </div>
                         <div class="form-group"><label>${`${T('Invoice')} Prefix`}</label>
@@ -1396,6 +1419,8 @@ const SettingsPage = {
                         providers — the customer pay page shows one button per enabled provider.` },
                         SettingsPage._secretEntry(s.stripe_secret_key, 'Stripe Secret Key', 'stripe-secret-key-help'),
                         SettingsPage._secretEntry(s.stripe_webhook_secret, 'Stripe Webhook Secret', 'stripe-webhook-secret-help'),
+                        { name: 'Stripe Invoicing', id: 'settings-stripe-invoicing-help', text: 'Send an invoice through Stripe from its own window: Stripe Tax works out the sales tax, Stripe emails the invoice, and its total, tax, payments and refunds are recorded here. It takes a restricted key of its own, not the Secret Key above, and Stripe Tax set up in your Stripe account. Stripe may charge you for both. The guide Stripe Invoicing lists the permissions the key needs.' },
+                        SettingsPage._secretEntry(s.stripe_invoicing_key, 'Stripe Invoicing Restricted Key', 'stripe-invoicing-key-help'),
                         SettingsPage._secretEntry(s.paypal_client_secret, 'PayPal Client Secret', 'paypal-client-secret-help'),
                         SettingsPage._secretEntry(s.square_access_token, 'Square Access Token', 'square-access-token-help'),
                         SettingsPage._secretEntry(s.square_webhook_signature_key, 'Square Webhook Signature Key', 'square-webhook-signature-key-help'),
@@ -1416,6 +1441,19 @@ const SettingsPage = {
                             <input name="stripe_webhook_secret" type="password"${SettingsPage._secretDescribed(s.stripe_webhook_secret, 'stripe-webhook-secret-help')} value="${escapeHtml(s.stripe_webhook_secret || '')}" placeholder="whsec_..."></div>
                     </div>
                     ${SettingsPage._clearingHtml('stripe', 'Stripe', s, accounts)}
+                    <h4 id="settings-h-stripe-invoicing" style="margin:12px 0 4px; font-size:12px;">Stripe Invoicing</h4>
+                    <div class="form-grid" role="group" aria-labelledby="settings-h-stripe-invoicing">
+                        <div class="form-group"><label>Send invoices through Stripe</label>
+                            <select name="stripe_invoicing_enabled" aria-describedby="settings-stripe-invoicing-help">
+                                <option value="false" ${s.stripe_invoicing_enabled !== 'true' ? 'selected' : ''}>Disabled</option>
+                                <option value="true" ${s.stripe_invoicing_enabled === 'true' ? 'selected' : ''}>Enabled</option>
+                            </select></div>
+                        <div class="form-group"><label>Restricted Key <span id="stripe-invoicing-mode"></span></label>
+                            <input name="stripe_invoicing_key" type="password" autocomplete="off"${SettingsPage._secretDescribed(s.stripe_invoicing_key, 'stripe-invoicing-key-help')} value="${escapeHtml(s.stripe_invoicing_key || '')}" placeholder="rk_..."></div>
+                        ${s.stripe_invoicing_key === SettingsPage._SECRET_PLACEHOLDER ? `<div class="form-group full-width">
+                            <button type="button" class="btn btn-sm btn-secondary" data-admin data-write style="align-self:flex-start;" onclick="StripeInvoicing.checkConnection()">Check connection</button>
+                            <div id="stripe-invoicing-check" role="status" style="margin-top:6px;"></div></div>` : ''}
+                    </div>
                     <h4 id="settings-h-paypal" style="margin:12px 0 4px; font-size:12px;">PayPal</h4>
                     <div class="form-grid" role="group" aria-labelledby="settings-h-paypal">
                         <div class="form-group"><label>PayPal Payments</label>

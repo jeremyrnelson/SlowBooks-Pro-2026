@@ -2104,7 +2104,7 @@ const App = {
                     number are kept and renamed, never duplicated.
                     <a href="/static/downloads/chart-of-accounts-template.csv" download>Download a template</a>
                     with the columns and a few example rows.`, 'File')}</label>
-                    <input type="file" id="chart-import-file" name="file" accept=".csv,.txt,.journal" required></div>
+                    <input type="file" id="chart-import-file" name="file" accept=".csv,.tsv,.txt,.journal,.xlsx" required></div>
                 <div class="form-group">
                     <label style="display:flex; gap:8px; align-items:flex-start; font-weight:normal;">
                         <input type="checkbox" name="replace" style="margin-top:2px;">
@@ -2524,7 +2524,7 @@ const App = {
                                 <option value="invoices">${T('Invoices')}</option>
                             </select></div>
                         <div class="form-group"><label>CSV File</label>
-                            <input type="file" name="file" accept=".csv" required></div>
+                            <input type="file" name="file" accept=".csv,.tsv,.txt,.xlsx" required></div>
                         <button type="submit" class="btn btn-primary">Import</button>
                     </form>
                     <div id="csv-import-results" style="margin-top:12px;"></div>
@@ -2585,12 +2585,14 @@ const App = {
             const items = spec.notes().map(([column, note]) => `<li><code>${escapeHtml(column)}</code>: ${escapeHtml(note)}</li>`).join('');
             return `Columns, with these headings, in any order: <ul style="margin:4px 0 4px 18px;">${items}</ul>`
                 + `A dry run comes first and shows what would post; nothing posts while any row is refused. `
-                + `<a href="${spec.templateUrl}" download>Download the template</a>.`;
+                + `<a href="${spec.templateUrl}" download>Download the template</a>`
+                + ` (<a href="/api/csv/templates/${entity}.xlsx" download>Excel .xlsx</a>).`;
         }
         const required = entity === 'accounts' ? '' : ' Only Name is required; headings match in any case, and other columns are ignored.';
         const columns = typeof spec.columns === 'function' ? spec.columns() : spec.columns;
         return `Columns read: ${escapeHtml(columns)}.${required} `
-            + `<a href="/static/downloads/${spec.template}" download>Download a template</a>.`;
+            + `<a href="/static/downloads/${spec.template}" download>Download a template</a>`
+            + ` (<a href="/api/csv/templates/${entity}.xlsx" download>Excel .xlsx</a>).`;
     },
 
     // The columns follow the type, inside the Entity Type note (#977): its
@@ -3973,7 +3975,7 @@ const App = {
                     const main = document.getElementById('page-content');
                     if (main && main.parentElement) main.parentElement.insertBefore(banner, main);
                 }
-                if (!a.user || a.user.role === 'admin') App.showAtCloseNotice();
+                if (!a.user || a.user.role === 'admin') { App.showAtCloseNotice(); App.showUpdateNotice(); }
                 if (a.multi_user && a.user && a.user.role !== 'admin') {
                     // HR and payroll are admin functions; the server refuses
                     // them for other roles, so do not offer the pages.
@@ -4131,6 +4133,42 @@ const App = {
                 toast(err.message, 'error');
             }
         });
+    },
+
+    // Stored figures the update from an older version corrected (#1843): an
+    // administrator is told once, with the way to the list. Opening the list
+    // or Dismiss puts it away; the list stays on Books Check.
+    async showUpdateNotice() {
+        if (document.getElementById('books-update-banner')) return;
+        let u;
+        try {
+            u = await API.get('/reports/books-check/update');
+        } catch (e) { return; }
+        const main = document.getElementById('page-content');
+        if (!u || !u.notice || !main || !main.parentElement) return;
+        const one = u.changed === 1;
+        const unpaid = u.paid_with_nothing_behind;
+        const banner = document.createElement('div');
+        banner.id = 'books-update-banner';
+        banner.setAttribute('role', 'status');
+        banner.style.cssText = 'background:var(--primary-light); border-bottom:1px solid var(--gray-300); padding:6px 16px; font-size:12px; display:flex; gap:12px; align-items:center;';
+        banner.innerHTML = `<span>The update to ${escapeHtml(u.version)} corrected the stored figures of ${u.changed.toLocaleString('en-US')} ${one ? 'record' : 'records'} an older version had left out of step${unpaid ? `, ${unpaid.toLocaleString('en-US')} of them stored as paid with no payment on record` : ''}. Nothing in the ledger changed.
+            <a href="#/reports/books-check-update" id="books-update-open">See what changed</a>. Books Check keeps the list.</span>
+            <button type="button" class="btn btn-sm btn-secondary" id="books-update-dismiss">Dismiss</button>`;
+        main.parentElement.insertBefore(banner, main);
+        const btn = document.getElementById('books-update-dismiss');
+        const read = async () => {
+            btn.disabled = true;
+            try {
+                await API.post('/reports/books-check/update/seen');
+                banner.remove();
+            } catch (err) {
+                btn.disabled = false;
+                toast(err.message, 'error');
+            }
+        };
+        btn.addEventListener('click', read);
+        document.getElementById('books-update-open').addEventListener('click', read);
     },
 };
 

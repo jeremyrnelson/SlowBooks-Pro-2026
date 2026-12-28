@@ -131,6 +131,18 @@ from app.models.payroll_opening import (  # noqa: F401 — registers the tables
 # Tier 3: HR onboarding
 from app.models.hr import OnboardingTask
 
+# Invoices sent through Stripe Invoicing (#1692)
+from app.models.stripe_invoices import (  # noqa: F401 — registers the tables
+    StripeInvoice,
+    StripeInvoiceCredit,
+)
+
+# A bank feed's statements and check images
+from app.models.bank_feed_documents import (  # noqa: F401 — registers the tables
+    BankFeedCheckImage,
+    BankFeedStatement,
+)
+
 # Phase 8: QuickBooks Online
 from app.models.qbo_mapping import QBOMapping
 
