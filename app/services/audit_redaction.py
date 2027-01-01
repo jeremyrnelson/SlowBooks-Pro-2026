@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
+
 REDACTED = "***"
 
 # Tables whose rows are HR's and payroll's, an administrator's to read: the
@@ -47,6 +49,20 @@ HR_TABLES = frozenset(
         "payroll_opening_quarters",
         "payroll_opening_state_balances",
         "payroll_opening_benefits",
+        # a W-2 box 12 amount entered for an employee and a year (#1924)
+        "w2_box12_amounts",
+        # what a stub paid by union wage row and fund, and by certified
+        # payroll class; the plan credits and the reports themselves
+        # (2.34.1: their rows hold rates and were left in the log)
+        "pay_stub_union_wages",
+        "pay_stub_union_funds",
+        "pay_stub_certified_entries",
+        "prevailing_plan_credits",
+        "certified_payroll_classes",
+        "certified_payroll_reports",
+        # a time-off bank's dollars are its hours at the pay rate (2.34.1)
+        "pto_accruals",
+        "pto_requests",
         # union payroll (#1654): the locals' wage sheets and fund rates
         "union_locals",
         "union_classifications",
@@ -69,6 +85,9 @@ HR_TABLES = frozenset(
         "local_tax_jurisdictions",
         "local_tax_rates",
         "pay_stub_local_taxes",
+        # emailed pay stubs (#1950): who was sent one, and when a run's go
+        "pay_stub_emails",
+        "pay_stub_email_schedules",
         # brokerage (#1696): the agents, their plans, what they owe and earn
         "commission_plans",
         "commission_plan_tiers",
@@ -282,3 +301,105 @@ def redact_row(row, secret_settings: frozenset = frozenset()) -> dict:
         "source": row.source,
         "username": row.username,
     }
+
+
+# ── An employee's rate in job labor (2.34.1) ────────────────────────────────
+
+# On a labor line's snapshot, what says the employee's rate or who it is.
+_LABOR_LINE_FIELDS = {
+    "job_cost_lines": ("rate", "employee_id", "time_entry_id"),
+    "field_ticket_lines": ("cost_rate",),
+}
+
+
+def _names_no_employee(table_name: str, values: dict) -> bool:
+    """A whole snapshot that says the line is nobody's labor: equipment, a
+    material, a cost typed with no employee. A change's snapshot holds only
+    the fields that moved, so it cannot say, and is treated as an
+    employee's."""
+    if "employee_id" not in values:
+        return False
+    if values["employee_id"] is None:
+        return True
+    return table_name == "field_ticket_lines" and values.get("line_type") not in (
+        None,
+        "labor",
+    )
+
+
+def without_labor_pay(table_name: str, values: dict | None) -> dict | None:
+    """A copy of a snapshot as a reader without payroll access is given it:
+    a labor line's text without the employee's name and rate
+    (app.services.labor_text), and on a job cost line or a field ticket
+    line that names an employee, no rate and no employee. What was written
+    is not changed; this is what is read."""
+    if not isinstance(values, dict):
+        return values
+    from app.services.labor_text import without_pay_deep
+
+    out = without_pay_deep(values)
+    fields = _LABOR_LINE_FIELDS.get(table_name)
+    if fields and not _names_no_employee(table_name, values):
+        for name in fields:
+            if name in out:
+                out[name] = None
+    return out
+
+
+def row_for_reader(session, row) -> None:
+    """An AuditLog row just read in a request whose reader is without
+    payroll access: its two snapshots as that reader is given them. Every
+    reader of the log gets the row this way (GET /api/audit, a document's
+    Activity, the Accountant's Package, Closing Date Exceptions), because
+    it is done as the row is loaded (app.models.audit). The row is marked
+    unchanged, so nothing is written back."""
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    from app.services.labor_text import withheld_from
+
+    if not withheld_from(session):
+        return
+    word = _imported_pay_word(session, row)
+    for column in ("old_values", "new_values"):
+        values = row.__dict__.get(column)
+        if isinstance(values, dict):
+            values = without_labor_pay(row.table_name, values)
+            if word:
+                if values.get("description"):
+                    values["description"] = word
+                # the import's own key for the entry ends in the name
+                if values.get("source_ref"):
+                    values["source_ref"] = None
+            set_committed_value(row, column, values)
+
+
+def _imported_pay_word(session, row) -> str:
+    """What stands in for the name on an audit row of an imported paycheck
+    or of one of its lines (#1934, app.services.imported_pay); "" for any
+    other row. The entry is asked for by id, because a change's snapshot
+    holds only the fields that moved."""
+    if row.table_name not in ("transactions", "transaction_lines"):
+        return ""
+    from app.services import imported_pay
+
+    txn_id = row.record_id
+    if row.table_name == "transaction_lines":
+        txn_id = None
+        for column in ("new_values", "old_values"):
+            values = row.__dict__.get(column)
+            if isinstance(values, dict) and values.get("transaction_id"):
+                txn_id = values["transaction_id"]
+                break
+        if txn_id is None:
+            from app.models.transactions import TransactionLine
+
+            txn_id = (
+                session.connection()
+                .execute(
+                    select(TransactionLine.transaction_id).where(
+                        TransactionLine.id == row.record_id
+                    )
+                )
+                .scalar()
+            )
+    return imported_pay.words_by_id(session).get(txn_id, "")

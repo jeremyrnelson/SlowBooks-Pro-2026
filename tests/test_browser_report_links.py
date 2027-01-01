@@ -410,6 +410,14 @@ def test_the_customer_page_invoice_rows_open_the_invoice_and_its_reports_open_fo
         _open_customer(page, handled, cid)
         page.get_by_role("link", name="Job Profitability").click()
         _report(page)
+        assert _query(_hash(page))["period"] == "this_year_to_date"
+        # the books are dated in 2026: All dates holds them whatever the year
+        # is, and a new period keeps the customer in the address
+        page.select_option("#report-period-select", "all_dates")
+        settle(page, handled)
+        page.wait_for_function("() => /period=all_dates/.test(location.hash)")
+        _report(page)
+        assert _query(_hash(page))["customer_id"] == str(cid)
         body = page.evaluate(
             "() => document.getElementById('report-content').textContent"
         )
@@ -690,6 +698,20 @@ def test_the_drill_down_re_dates_in_place_and_its_selects_re_scope_it(
         assert _history(page) == length
         assert "Jan 1, " in page.text_content("#drilldown-body p")
 
+        # the books are dated in 2026: All dates holds them whatever the year
+        # is, so the walk through the report's accounts is made on it
+        page.select_option("#report-period-select", "all_dates")
+        settle(page, handled)
+        page.wait_for_function("() => /period=all_dates/.test(location.hash)")
+        _drill(page)
+        assert _history(page) == length
+        accounts = page.eval_on_selector_all(
+            "#drill-account option", "os => os.map(o => [o.value, o.textContent])"
+        )
+        assert len(accounts) > 1 and page.input_value("#drill-account") == str(
+            cogs["id"]
+        )
+
         # Next: the report's next account, in place
         page.get_by_role("button", name="Next account").click()
         settle(page, handled)
@@ -933,5 +955,86 @@ def test_a_drill_down_line_is_named_in_the_apps_words_and_numbered_by_its_docume
             t.startswith("Journal entry #") and h.startswith("/#/journal/")
             for t, h in labels
         )
+    finally:
+        page.close()
+
+
+def test_close_on_a_document_opened_from_a_drill_down_returns_to_the_line(
+    browser, company, books
+):
+    """A drill-down line opens its journal entry over Journal Entries, and
+    Close left the person on that list with the report gone (#1990). Close
+    is the same step as Back now: the drill-down again, on its dates, the
+    keyboard on the line left, and no new history entry. Forward opens the
+    entry again, and an entry opened by its address still closes to its
+    list."""
+    cash = _account(company, "1000")
+    accounts = {
+        a["account_number"]: a["id"] for a in company.get("/api/accounts").json()
+    }
+    r = company.post(
+        "/api/journal",
+        json={
+            "date": "2026-09-17",
+            "description": "petty cash top-up",
+            "lines": [
+                {"account_id": accounts["1000"], "debit": "25", "credit": "0"},
+                {"account_id": accounts["4000"], "debit": "0", "credit": "25"},
+            ],
+        },
+    )
+    assert r.status_code in (200, 201), r.text
+    entry = r.json()["id"]
+    url = (
+        f"#/reports/account-transactions?account_id={cash['id']}"
+        f"&start_date={SEPT[0]}&end_date={SEPT[1]}"
+    )
+    page, handled = _open_at(browser, company, url)
+    shown = (
+        "() => !document.getElementById('modal-overlay').classList.contains('hidden')"
+    )
+    try:
+        _drill(page)
+        link = page.locator(f"#drilldown-body tbody a[href='/#/journal/{entry}']")
+        assert link.count() == 1
+        key = link.get_attribute("data-row-key")
+        link.click()
+        page.wait_for_function(
+            f"() => document.getElementById('modal-title').textContent === 'Journal Entry #{entry}'"
+        )
+        settle(page, handled)
+        assert _hash(page) == f"#/journal/{entry}"
+        length = _history(page)
+
+        page.click("#modal-overlay .form-actions button:has-text('Close')")
+        page.wait_for_selector("#drilldown-body table")
+        settle(page, handled)
+        assert _hash(page) == url
+        assert page.evaluate(TITLE).startswith("Drill-down")
+        assert page.evaluate(FOCUSED_KEY) == key
+        assert _history(page) == length
+
+        # Forward: the entry again, as after Back; Escape is the same step
+        page.go_forward()
+        page.wait_for_function(
+            f"() => document.getElementById('modal-title').textContent === 'Journal Entry #{entry}'"
+        )
+        settle(page, handled)
+        assert _hash(page) == f"#/journal/{entry}"
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#drilldown-body table")
+        settle(page, handled)
+        assert _hash(page) == url
+
+        # by its address, from a page that is not a report: its list
+        _visit(page, handled, "#/journal")
+        _visit(page, handled, f"#/journal/{entry}")
+        page.wait_for_function(
+            f"() => document.getElementById('modal-title').textContent === 'Journal Entry #{entry}'"
+        )
+        page.click("#modal-overlay .form-actions button:has-text('Close')")
+        page.wait_for_function(f"() => !({shown})()")
+        settle(page, handled)
+        assert _hash(page) == "#/journal"
     finally:
         page.close()

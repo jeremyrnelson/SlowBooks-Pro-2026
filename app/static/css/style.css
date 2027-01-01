@@ -1645,6 +1645,10 @@ td.actions > .actions-set { display: inline-block; }
     margin-right: auto;
 }
 .page-header__filters select { font-size: 11px; padding: 3px 6px; }
+/* a document list's From and To dates, beside its status filter (#1909) */
+.page-header__dates { display: inline-flex; align-items: center; gap: 6px; }
+.page-header__dates label { font-size: 10px; font-weight: 700; color: var(--text-secondary); margin: 0; }
+.page-header__dates input[type="date"] { font-size: 11px; padding: 2px 4px; width: auto; }
 /* A row's More and its menu (#1647, rowMore in utils.js): the menu opens
    fixed to the window (RowMore.place sets where), so the list's scrolling
    box never clips it; drawn as the toolbar's More list is (.tb-more-menu),
@@ -3773,6 +3777,68 @@ tr.clickable { cursor: pointer; }
     color: var(--qb-blue);
 }
 
+.receipt-dropzone {
+    border: 2px dashed var(--input-border);
+    border-radius: 6px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    background: #fafbfc;
+    cursor: pointer;
+    transition: border-color 0.15s, background-color 0.15s;
+}
+
+.receipt-dropzone:hover,
+.receipt-dropzone.dragover {
+    border-color: var(--qb-blue);
+    background: #f0f4fa;
+}
+
+.receipt-dropzone.is-disabled {
+    cursor: default;
+    opacity: 0.7;
+}
+
+.receipt-dropzone__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.receipt-dropzone__hint {
+    font-size: 11px;
+    color: var(--gray-500);
+    margin-top: 4px;
+}
+
+.receipt-dropzone__disabled {
+    font-size: 11px;
+    color: var(--gray-600);
+    margin-top: 4px;
+}
+
+.receipt-batch-progress {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--gray-700);
+    margin-bottom: 6px;
+}
+
+.receipt-review-list {
+    font-size: 12px;
+    margin: 6px 0 0;
+    padding-left: 16px;
+    max-height: 22rem;
+    overflow: auto;
+}
+
+.receipt-review-list li {
+    margin-bottom: 4px;
+}
+
 /* The per-line Class box on every form (Nonprofit.classCellHtml): the bill
    form's cell squeezed it to 73 px, so "North LLC" read "North LL"; the
    journal form's was 124 (2.23.1 gate, NEW-99). */
@@ -5170,3 +5236,22 @@ select {
 .rent-roll tr.rr-total td { font-weight: 700; border-top: 1px solid var(--panel-border); }
 .rent-roll tfoot tr.rr-total td { border-top: 2px solid var(--qb-navy); color: var(--qb-navy); }
 .lease-hint, .rr-step { font-size: 10px; color: var(--text-muted); }
+
+/* A firm administrator's recovery codes (#1961), printed: the sheet auth.js
+   puts on the page is all that prints while its class is on <html>, and it
+   is never on the screen. */
+#recovery-codes-print { display: none; }
+@media print {
+    html.printing-recovery-codes body > *:not(#recovery-codes-print) { display: none !important; }
+    html.printing-recovery-codes #recovery-codes-print {
+        display: block;
+        color: #000;
+        background: #fff;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 12pt;
+        line-height: 1.5;
+        padding: 0.5in;
+    }
+    html.printing-recovery-codes #recovery-codes-print h1 { font-size: 16pt; margin: 0 0 8pt; }
+    html.printing-recovery-codes #recovery-codes-print ol { font-family: monospace; font-size: 14pt; line-height: 1.9; }
+}

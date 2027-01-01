@@ -488,6 +488,7 @@ def send_email(
     entity_id: int = None,
     cc=None,
     bcc=None,
+    always_copies: bool = True,
 ) -> bool:
     """Send an email via SMTP. Returns True on success.
 
@@ -497,8 +498,13 @@ def send_email(
     (statements, collection letters, acknowledgments) carry them too. Cc
     goes in the headers; Bcc is envelope-only and never written as a
     header, which is the whole point of a blind copy.
+
+    ``always_copies`` False leaves those two settings out of this send: an
+    employee's pay stub (#1950) goes to the employee and to nobody else.
     """
     smtp = _get_smtp_settings(db)
+    if not always_copies:
+        smtp = {**smtp, "smtp_always_cc": "", "smtp_always_bcc": ""}
 
     host = smtp.get("smtp_host", "")
     port = int(smtp.get("smtp_port", "587"))
@@ -837,16 +843,16 @@ def template_env():
     applied to the file-loader Environment in commit ca6182f — keep both
     paths consistent. Sandboxed because the template text is operator-
     editable and must not reach back into Python objects through attribute
-    access.
+    access: it is given plain values only, and the sandbox reads nothing
+    else (app/services/template_values.py).
 
     Shared by the send and by the template editor's preview, so a preview
     cannot render under different rules than the mail it is previewing.
     """
-    from jinja2.sandbox import SandboxedEnvironment
-
     from app.services.pdf_service import _format_currency, _format_date
+    from app.services.template_values import PlainValuesSandbox
 
-    env = SandboxedEnvironment(autoescape=True)
+    env = PlainValuesSandbox(autoescape=True)
     env.filters["currency"] = _format_currency
     env.filters["fdate"] = _format_date
     return env
@@ -899,6 +905,17 @@ class RecordingUndefined(Undefined):
     def __html__(self):
         self._record()
         return ""
+
+    # A name the template counts or adds up is used as much as one it
+    # prints: `{{ invoice.customer.invoices|length }}` reads 0 and says
+    # nothing of why (2.34.1 gate). `{% if name %}` stays a guard.
+    def __iter__(self):
+        self._record()
+        return iter(())
+
+    def __len__(self):
+        self._record()
+        return 0
 
 
 # Names a template MAY use that are simply absent for this particular
@@ -985,6 +1002,8 @@ def invoice_email_context(invoice, company_settings: dict, pay_url: str = None) 
     Kept in one place so the preview and the send cannot drift — the reason
     they could before is that there was no shared renderer at all.
     """
+    from app.services.contacts import contact_variables
+    from app.services.template_values import invoice_values
     from app.services.terminology import terms_for
 
     terms = terms_for(company_settings)
@@ -992,17 +1011,25 @@ def invoice_email_context(invoice, company_settings: dict, pay_url: str = None) 
     # whatever the caller built: checked here, where preview and send meet.
     if getattr(invoice, "no_online_payment", False):
         pay_url = None
+    # a copy of its fields, never the record (template_values, rule 1)
+    values = invoice_values(invoice)
+    customer_name = invoice.customer.name if invoice.customer else terms("Customer")
     return {
-        "invoice": invoice,
-        "inv": invoice,  # the file template's name for it
+        "invoice": values,
+        "inv": values,  # the file template's name for it
         # GHSA-c3v4-f43f-4wqm. The `invoice_email` template is operator-
         # editable and, since #140, actually rendered — so `{{ company }}`
         # would dump every decrypted credential into an email addressed to
         # whoever the sender chooses. Redacted at the point the context is
         # built, so no caller can forget.
         "company": customer_facing_company(company_settings),
-        "customer_name": (
-            invoice.customer.name if invoice.customer else terms("Customer")
+        "customer_name": customer_name,
+        # the customer's contacts by name (#1959)
+        **contact_variables(
+            invoice.customer,
+            "invoice",
+            customer_name=customer_name,
+            addressed_to=getattr(invoice, "contact_name", None),
         ),
         # Omitted rather than None when no provider is enabled. `{{ pay_url }}`
         # used to render the literal text "None" into a customer's email, and
@@ -1091,16 +1118,26 @@ def estimate_email_context(estimate, company_settings: dict) -> dict:
     both build it here so they cannot drift. No `pay_url` — an estimate is
     not paid online.
     """
+    from app.services.contacts import contact_variables
+    from app.services.template_values import estimate_values
     from app.services.terminology import terms_for
 
     terms = terms_for(company_settings)
+    # a copy of its fields, never the record (template_values, rule 1)
+    values = estimate_values(estimate)
+    customer_name = estimate.customer.name if estimate.customer else terms("Customer")
     return {
-        "estimate": estimate,
-        "est": estimate,  # the PDF template's name for it
+        "estimate": values,
+        "est": values,  # the PDF template's name for it
         # GHSA-c3v4-f43f-4wqm: redacted here, never the raw settings.
         "company": customer_facing_company(company_settings),
-        "customer_name": (
-            estimate.customer.name if estimate.customer else terms("Customer")
+        "customer_name": customer_name,
+        # the customer's contacts by name (#1959)
+        **contact_variables(
+            estimate.customer,
+            "estimate",
+            customer_name=customer_name,
+            addressed_to=getattr(estimate, "contact_name", None),
         ),
         # "Estimate" is a protected word in every vocabulary (construction
         # keeps it, as the PDF's title does); terms() is asked anyway so a

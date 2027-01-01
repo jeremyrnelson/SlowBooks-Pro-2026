@@ -70,6 +70,13 @@ const API = {
                 err.status = 401;
                 throw err;
             }
+            if (API.roleUnknown(res) && window.SlowbooksAuth) {
+                // The sign-in's role is one this version does not know
+                // (#1935): the server refuses it everything, so its sentence
+                // and Sign out go up over the page, as the sign-in box does.
+                const waiting = await window.SlowbooksAuth.promptAuth();
+                if (waiting === true) return new Promise(() => {});
+            }
             if (res.status === 429) {
                 throw new Error('Rate limit exceeded -- slow down and try again');
             }
@@ -108,6 +115,7 @@ const API = {
                 throw err;
             }
             const out = await res.json();
+            if (path === '/auth/logout' || path === '/auth/company') API.sessionEnded = true;
             if (API.changesBooks(method, path, body, readOnly)) API.changed(path);
             return out;
         }
@@ -300,9 +308,14 @@ const API = {
     // box is up this never answers: the page reloads once the person is in,
     // and the upload is not sent again by itself, because the person who
     // signs in may be someone else or may open another company.
+    // the gate's refusal of a role this version does not know (#1935)
+    roleUnknown(res) {
+        return res.status === 403 && !!res.headers && typeof res.headers.get === 'function'
+            && res.headers.get('X-SlowBooks-Role-Unknown') === '1';
+    },
     async fetch(url, opts) {
         const res = await fetch(url, opts);
-        if (res.status === 401 && window.SlowbooksAuth) {
+        if ((res.status === 401 || API.roleUnknown(res)) && window.SlowbooksAuth) {
             const waiting = await window.SlowbooksAuth.promptAuth();
             if (waiting === true) return new Promise(() => {});
         }
@@ -314,7 +327,37 @@ const API = {
     // nothing in the books (a preview): see changesBooks.
     get(path)       { return this.request('GET', path); },
     post(path, data, opts, headers) { return this.request('POST', path + _qs(opts), data, headers, !!(opts && opts.readOnly)); },
-    put(path, data, opts)  { return this.request('PUT', path + _qs(opts), data, null, !!(opts && opts.readOnly)); },
+    // opts.version (#1949): the version a record's edit form was opened
+    // with (an invoice, estimate, bill, customer, vendor or item answers
+    // `version`). Sent in If-Match, with the page's clock offset for the
+    // time in the refusal, so a save made after someone else changed the
+    // record is refused (409 "record_changed") with a sentence saying who
+    // changed it and when. That sentence is said here, in a notice that
+    // stays until it is read (a toast is gone in seconds), and the error
+    // is marked alreadySaid so the form's own catch says nothing more; the
+    // form stays open with what was typed. A put with no version (a
+    // list's quick edit) is not checked.
+    async put(path, data, opts) {
+        const version = opts && opts.version;
+        const readOnly = !!(opts && opts.readOnly);
+        if (!version) return this.request('PUT', path + _qs(opts), data, null, readOnly);
+        let offset = 0;
+        try { offset = new Date().getTimezoneOffset(); } catch (e) { offset = 0; }
+        const query = _qs({ query: { ...(opts.query || {}), tz_offset: offset } });
+        // a path may carry a query of its own (?with_subs=true)
+        const url = path + (path.includes('?') ? '&' + query.slice(1) : query);
+        try {
+            return await this.request('PUT', url, data, { 'If-Match': `"${version}"` }, readOnly);
+        } catch (err) {
+            if (err && err.status === 409 && err.detail && err.detail.code === 'record_changed') {
+                if (typeof sayNotice === 'function') {
+                    await sayNotice(err.message);
+                    err.alreadySaid = true;
+                }
+            }
+            throw err;
+        }
+    },
     del(path)       { return this.request('DELETE', path); },
 };
 

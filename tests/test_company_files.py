@@ -523,13 +523,97 @@ def test_each_company_reviews_only_its_own_scanned_receipts(
     """The intake folder was shared too: every company's dashboard listed
     every company's scans waiting to be attached."""
     companies.open(companies.a)
-    _scan(client, monkeypatch, "acme-scan.png")
+    key = _scan(client, monkeypatch, "acme-scan.png")
+    path = f"/api/ocr/intake/{key}"
+    item = client.get("/api/dashboard/data?ids=receipts_review").json()[
+        "receipts_review"
+    ]["items"][0]
+    assert item["state"] == "read" and item["intake_id"] == key
     companies.open(companies.b)
+    assert client.get(path).status_code == 404
     assert "acme-scan.png" not in _receipts_to_review(client)
     _scan(client, monkeypatch, "bravo-scan.png")
     assert _receipts_to_review(client) == ["bravo-scan.png"]
     companies.open(companies.a)
     assert _receipts_to_review(client) == ["acme-scan.png"]
+    assert client.get(path).json()["result"]["total"] == "76.93"
+
+    # A different bookkeeper in the original company sees neither the
+    # dashboard entry nor the merchant in the answer to a status check.
+    import secrets
+
+    from app.services.auth import set_password
+
+    with companies.a.Session() as db:
+        set_password(db, secrets.token_urlsafe(18))
+    password = secrets.token_urlsafe(18)
+    login = {"username": "second", "password": password}
+    assert client.post(
+        "/api/users", json={**login, "display_name": "Second", "role": "bookkeeper"}
+    ).is_success
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login", json=login).is_success
+    assert _receipts_to_review(client) == []
+    assert client.get(path).status_code == 404
+
+
+def test_intake_list_returns_own_scans_with_merchant_and_respects_72h_ttl(
+    client, companies, monkeypatch
+):
+    """GET /api/ocr/intake lists only the caller's unexpired scans with state,
+    merchant, and the 72-hour TTL."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.stored_files import StoredFile
+
+    companies.open(companies.a)
+    key = _scan(client, monkeypatch, "acme-scan.png")
+    res = client.get("/api/ocr/intake")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ttl_hours"] == 72
+    assert body["count"] == 1
+    item = body["items"][0]
+    assert item["intake_id"] == key
+    assert item["filename"] == "acme-scan.png"
+    assert item["state"] == "read"
+    assert item["merchant"] == "ACME OFFICE SUPPLY"
+
+    # A scan from the evening three days ago is still listed (a Friday
+    # receipt on Monday morning); one older than 72 hours drops off.
+    with companies.a.Session() as db:
+        row = db.query(StoredFile).filter(StoredFile.token == key).one()
+        row.created_at = datetime.now(timezone.utc) - timedelta(hours=63)
+        db.commit()
+    assert [i["intake_id"] for i in client.get("/api/ocr/intake").json()["items"]] == [
+        key
+    ]
+    with companies.a.Session() as db:
+        row = db.query(StoredFile).filter(StoredFile.token == key).one()
+        row.created_at = datetime.now(timezone.utc) - timedelta(hours=73)
+        db.commit()
+    assert client.get("/api/ocr/intake").json()["items"] == []
+
+    # Per-user isolation: a fresh scan belongs only to the user who uploaded it.
+    key2 = _scan(client, monkeypatch, "mine.png")
+    assert [i["intake_id"] for i in client.get("/api/ocr/intake").json()["items"]] == [
+        key2
+    ]
+    import secrets
+
+    from app.services.auth import set_password
+
+    with companies.a.Session() as db:
+        set_password(db, secrets.token_urlsafe(18))
+    password = secrets.token_urlsafe(18)
+    login = {"username": "other_bookkeeper", "password": password}
+    assert client.post(
+        "/api/users", json={**login, "display_name": "Other", "role": "bookkeeper"}
+    ).is_success
+    client.post("/api/auth/logout")
+    assert client.post("/api/auth/login", json=login).is_success
+    other = client.get("/api/ocr/intake").json()
+    assert other["count"] == 0 and other["items"] == []
 
 
 def test_a_scan_waits_in_the_company_database_and_discard_deletes_it(

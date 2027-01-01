@@ -327,6 +327,12 @@ def get_db(request: HTTPConnection = None):
                 db.info["audit_source"] = source
     except Exception:
         pass  # attribution must never break a request
+    if request is not None:
+        # whether this reader is given an employee's rate in job labor
+        # (2.34.1): the ledger's shared readers ask the Session
+        from app.services.labor_text import stamp_reader
+
+        stamp_reader(db, request)
     try:
         session = getattr(request, "session", None) if request is not None else None
         if isinstance(session, dict) and session.get("authenticated") is True:
@@ -352,6 +358,12 @@ def get_db(request: HTTPConnection = None):
     except Exception:
         pass  # attribution must never break a request
     try:
+        if request is not None:
+            # the second of two requests for one action on one record waits
+            # for the first, before its route reads anything (2.34.3)
+            from app.services.one_at_a_time import for_request
+
+            for_request(db, request)
         yield db
     except Exception:
         db.rollback()

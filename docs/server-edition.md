@@ -21,11 +21,29 @@ download, free either way.
   employee list stays visible to bookkeeper and read-only sign-ins as a
   directory (names, activity, work state) with pay, tax elections and
   addresses blanked; an accountant's sign-in sees no employee records at
-  all. Time entries and time off remain daily books. **An estimate's cost
+  all. Time entries and time off remain daily books. Job labor follows the
+  same rule: time posts to a job at the employee's rate, so the other three
+  roles read a job cost line that names an employee with its hours and
+  amount but without the rate and without who it is, read the same line in
+  a job's transactions, the cost detail, the journal, search and the audit
+  log as "Labor: 8.00 cost hrs", and read a field ticket's labor at its bill
+  rate, without the cost rate. On the Time Off page they read a bank's hours
+  and not its dollar value, and Revalue is an administrator's. A paycheck
+  brought in by the QuickBooks Desktop ledger import follows the same rule
+  (#1934): the other three roles read the entry and its amounts with
+  "Paycheck" where the employee's name and the memos are, and Find does not
+  list it for a search by the name. A change
+  order made from a field ticket prices labor at its cost: its unit cost
+  is the employee's cost rate for every role that opens it. **An
+  estimate's cost
   side is the contractor's own** (#824): a read-only or accountant sign-in
   reads estimates without each line's unit cost and markup, the packages'
   cost, the cost of work, the budget cost and the estimate's cost, profit
   and margin; a bookkeeper reads them.
+- **A bookkeeper who runs payroll** (#2010): an administrator can tick
+  **Can run payroll** on a Bookkeeper's sign-in, so running payroll no longer
+  means being made an administrator. See
+  [Can run payroll on a Bookkeeper's sign-in](#can-run-payroll-on-a-bookkeepers-sign-in).
 - Every change in the audit log says **who** made it.
 - The company stays **one file** — backup is copy, undo is restore.
 
@@ -53,8 +71,105 @@ Windows. (Opening the SlowBooks Pro window while it serves is refused with
 
 This needs SlowBooks installed **for all users** (the installer's first
 page, **Install for all users**, or `/ALLUSERS`), in Program Files: the
-startup task runs as SYSTEM and is an administrator's. From an **elevated**
-PowerShell (right-click → Run as Administrator):
+startup task runs as SYSTEM and is an administrator's. A copy installed for
+one user sits in that user's own folder, which that user can write to, and
+a program there must never be run as SYSTEM. There are two ways to do it,
+and they do the same thing.
+
+### From the app: Serve this office from this computer
+
+Open the company in the desktop app on the PC that will host, signed in as
+an administrator, and go to **Settings → Users and security → Serve the
+office → Serve this office from this computer**. The dialog says what will
+happen; press **Serve this office**, and say yes when Windows asks for
+permission. Nobody opens PowerShell.
+
+SlowBooks Pro runs the install script below itself, with no window, and
+waits for it. When it is done the dialog shows **the address to give the
+office** (this PC's name and its network address, on port 3001) and one
+button, **Open SlowBooks Pro in my browser**: the desktop window closes and
+this PC uses the served copy at `http://localhost:3001` from then on, with
+the same usernames and passwords. Your own copies of the books stay where
+they were, in `%LOCALAPPDATA%\SlowBooksPro`, and are no longer the ones in
+use.
+
+What it checks before Windows is asked for anything, and says in a sentence
+when it stops:
+
+- SlowBooks Pro is the installed copy, **for all users**, under Program
+  Files. A copy installed for you only is told how to change that:
+  uninstall it in Windows' Settings (the books stay where they are), then
+  run the installer and choose **Install for all users**. The installer
+  keeps an existing copy the way it was installed, so running it over a
+  copy installed for one user does not change it. A portable copy is
+  refused.
+- The person asking is an **administrator signed in to SlowBooks Pro**, at
+  the desktop app's own window. No API token can ask, so no AI assistant
+  can, and neither can a browser, a Docker install or a PC that already
+  serves.
+- Your **Windows account is an administrator** of this PC when there are
+  books to bring along. (With a standard account Windows would ask for
+  another account's password, and the script would look for the books in
+  that account's folder and find none.)
+- No company here is encrypted under a **recovery key**: a server cannot
+  open such a file. Turn encryption off first, serve, and turn it on again
+  on the server ([company-file-encryption.md](company-file-encryption.md)).
+
+What Windows is asked to run is fixed: Windows PowerShell from the system
+folder, the script from this install's own folder, and two switches of the
+app's own (`-FromApp`, and `-KeepProcessId` with the window's process
+number, so the window stays open to say how it ended). Nothing typed,
+stored or sent to the app is part of it; the port is 3001.
+
+If Windows is not given permission, nothing is changed and the company is
+still open. If the script stops at a step, the dialog says which, the
+company that was open has been closed (open it again from the company
+list), and what the script wrote is in
+`C:\ProgramData\SlowBooksPro\serveredition-install.log`, which an
+administrator can read. If the set-up could not start at all, the dialog
+says so and names no log, because there is none: a policy on the computer
+(a Group Policy that stops PowerShell scripts, for example) may be the
+reason, and whoever looks after the computer can say. The audit log has a line for the request
+(`office_serving`, SERVE), written before the books are copied, so the
+served copy carries it.
+
+**When this PC had served before** and `C:\ProgramData\SlowBooksPro\data`
+still holds books, those are the books served again, as the script has
+always done, and the dialog says so: the companies open on the desktop were
+not copied over them.
+
+**Once a PC serves**, the desktop shortcut opens a page that says so, with
+the address, **Open SlowBooks Pro in my browser** and **Stop serving the
+office**, in place of the company list (whose copies are no longer the ones
+in use).
+
+**When the served books do not answer**, for example in the first minute
+after the PC restarts, the desktop shortcut opens a page that says this
+computer serves the office's books and they are not answering yet, with
+**Try again**. It never opens your own copies by itself. The same page has
+**Open the copies on this computer as they were on** the day serving
+started, for when you mean to: those are not the office's books, and
+nothing entered in them reaches the office. If serving was stopped by hand
+with the uninstall script, and not with **Stop serving the office** in the
+app, this page keeps showing; that button is the way to the company list.
+
+**Stop serving the office** is the undo: on the PC that serves, open
+SlowBooks Pro from the Start menu and choose it. Windows asks for
+permission once and the uninstall script below runs. Other computers can no
+longer connect and nothing starts with Windows; the books stay in
+`C:\ProgramData\SlowBooksPro\data`, and nothing is deleted. The desktop
+app then opens your own copies again, which are as they were on the day
+serving started: to carry on at this PC alone with the office's books, make
+a backup of each company in the served copy first (Settings → Backups) and
+open it from the desktop app's first screen (**Open a backup…**). In the
+served copy, Settings → Users and security → Serve the office has **Stop
+serving the office…** too: it writes the audit line (`office_serving`,
+STOP) and lists these steps, because stopping is finished where Windows can
+ask an administrator.
+
+### By hand: the script
+
+From an **elevated** PowerShell (right-click → Run as Administrator):
 
 ```powershell
 cd "C:\Program Files\SlowBooks Pro 2026"
@@ -71,8 +186,11 @@ The script:
   **Keep that `.env` with your backups**: without it a restored company
   cannot decrypt its payroll bank numbers or stored credentials;
 - copies your desktop books the first time, if the server has none yet:
-  the company files, manifest, backups and `.env` from
-  `%LOCALAPPDATA%\SlowBooksPro`. Your desktop copies are left untouched.
+  the company files, manifest, backups, `.env` and, when there is one, the
+  firm profile (`firm.json` and the firm's log) from
+  `%LOCALAPPDATA%\SlowBooksPro`, so the firm's people sign in to the served
+  copy with the usernames and passwords they have. Your desktop copies are
+  left untouched.
   (An install made with a version before 2.31.3 kept the books one folder
   up and the keys at `C:\ProgramData\.env`; the script moves them into
   place once, and says so);
@@ -112,6 +230,17 @@ powershell -ExecutionPolicy Bypass -File _internal\scripts\windows\serveredition
 
 Your books and keys survive uninstall — the script never deletes data.
 
+### macOS and Linux
+
+There is no script to run and nothing to serve from the Mac or Linux
+desktop app, which is for one person at one computer. An office on those
+systems is served by the Docker install
+([INSTALL.md](../INSTALL.md), Option 1; a cloud host:
+[cloud-hosting.md](cloud-hosting.md)): one computer runs it and everyone,
+that computer included, opens SlowBooks Pro in a browser. Users, roles and
+the rest of this guide apply as written. Settings → Users and security →
+Serve the office says the same there.
+
 ## Updating, stopping and starting
 
 **Updating.** Run the new installer on the host. It stops the server to
@@ -120,6 +249,47 @@ starts it again at the end instead of offering to open the desktop window
 (2.31.3; an older installer left the server stopped until the next reboot,
 and the window it opened then held port 3001). Running the install script
 again does the same and re-registers the task against the installed exe.
+
+**Updating by itself, overnight.** An administrator of any company the
+server serves can turn on **Update this server overnight** under Settings →
+Users and security → Updates. It is off unless turned on, and it is one
+setting for the whole server; the change is written to every company's
+Audit Log. With it on:
+
+- The server takes stable releases and their patches only, never a release
+  candidate, and waits 3 days from when it first saw a version.
+- In the 4 hours after the hour you choose (2 AM by the server's clock
+  unless you change it), it downloads the installer and checks it the way
+  **Update now** does, then waits until no request is in flight and nobody
+  signed in has done anything for 15 minutes. Typing in a form counts, and
+  so does someone in the employee portal or on a customer pay page; the
+  server's own background work (the day's memorized transactions, say) is
+  waited for too. If the server is never quiet in those hours, it tries
+  the next night.
+- It makes a backup of every company (kept, marked `before-update`), copies
+  the program folder, and hands over to a one-time Windows task that checks
+  the installer once more, installs it, and waits for the server to answer
+  on the new version. The server is away for a few minutes.
+- If the new version does not start and no company file was brought up to
+  it, the old program folder is put back and the server runs the old
+  version. If a company file was already brought up to the new version, the
+  new version is left in place, because the old one could not open that
+  file; the result says so and the server needs attention at the computer.
+- The result is written to `C:\ProgramData\SlowBooksPro\update-state.json`
+  and to each company's Audit Log, and the next administrator to sign in
+  sees it. A version whose install failed is not tried again by itself. A
+  download that fails is tried on 3 nights, then an administrator is told.
+
+It is offered only when SlowBooks Pro is installed for all users, the
+server was started by its `SlowBooksProServer` task, and
+`C:\ProgramData\SlowBooksPro` can be written to by SYSTEM and Administrators
+only; otherwise Settings says "Not available here" and why. Run
+`serveredition-install.ps1` again after updating to this version if it says
+the folder is open to others: the script now makes Administrators the
+folder's owner. Its working files are in
+`C:\ProgramData\SlowBooksPro\updates` (`apply.log` and `install.log` say what
+the last update did). How it works, and what it defends against:
+[design/automatic-updates.md](design/automatic-updates.md).
 
 **A company file from before 2.29.0.** From 2.32.0 on, the server
 upgrades a company file only from 2.29.0 or later. A file nobody has opened
@@ -189,12 +359,86 @@ one more reason Server Edition is for trusted networks.
    list, which also shows each person's last sign-in. An administrator's
    password reset works the same way: the new password is for one use.
 
+### Roles at a glance
+
+| | Administrator | Bookkeeper | Bookkeeper with **Can run payroll** | Accountant | Read-only |
+|---|---|---|---|---|---|
+| Daily books (invoices, bills, payments, banking, jobs) | reads and writes | reads and writes | reads and writes | reads | reads |
+| Journal entries, Reclassify Transactions | yes | yes | yes | posts, voids its own | no |
+| Pay runs, pay stubs, payroll tax forms, benefits, garnishments, union payroll | yes | no | yes | no | no |
+| Employee records | everything | a directory, pay blanked | the record and its pay; adds and edits | none | a directory, pay blanked |
+| The direct deposit file for a pay run; weekly timesheet review and the hours report | yes | no | yes | no | no |
+| An employee's bank accounts, documents, E-Verify, portal sign-in, full Social Security number; onboarding | yes | no | no | no | no |
+| Pay in job costing, field tickets, time off and the ledger's labor lines | shown | hidden | shown | hidden | hidden |
+| Audit log | all of it | without the payroll and HR tables | without the payroll and HR tables | without the payroll and HR tables | no |
+| Users, API tokens, settings, backups, companies, bank connections, Migrate Data | yes | no | no | no | no |
+
+The full list, operation by operation, is kept in the source as
+`tests/role_route_matrix.txt` and checked against the running rules by the
+test suite.
+
+### Can run payroll on a Bookkeeper's sign-in
+
+Payroll and HR are an administrator's. A bookkeeper who runs payroll used to
+need the Administrator role, which also hands over users, settings and
+backups. Since #2010 an administrator can tick **Can run payroll** beside a
+Bookkeeper under **Settings → Users and security → Users** instead. It is the
+same permission an API token has had since #755. It reaches the same things,
+and two more that a person running payroll does at the screen:
+
+- Payroll & HR opens: pay runs, pay stubs, the payroll tax forms and their
+  history, benefits, deductions and garnishments, earnings types, local tax
+  and union payroll; employees listed and read with their pay, added and
+  edited, and their year-to-date pay and opening balance.
+- Pay is shown wherever the books show it: the rate and the name on job
+  labor, a field ticket's cost side, a time-off bank's dollars, the ledger's
+  labor lines, and those lines in the audit log.
+- For the person, not for a token: the **Direct deposit file** button on a
+  processed pay run, which makes the file for the bank from the originating
+  account saved in Settings (each download is in the audit log), and the
+  employees' weekly timesheets on Time Entries, with their review and the
+  hours report.
+- It does **not** open what stays with an administrator: an employee's bank
+  accounts, documents, E-Verify and portal sign-in, entering, clearing,
+  showing or printing a full Social Security number, a direct deposit file
+  made for an originating account other than the saved one, onboarding,
+  deleting an employee's opening balance, and the payroll and HR tables' own
+  rows in the audit log. Nor anything else that is an
+  administrator's: users, tokens, settings, backups, companies, Migrate Data.
+  A Bookkeeper who runs payroll enters a new hire's last four digits; an
+  administrator adds the full number and the bank account.
+
+The box is off for every sign-in that exists when you update. It is offered
+for the Bookkeeper role only: an Administrator already runs payroll, and an
+Accountant's or a Read-only sign-in cannot be given it. Changing the person's
+role clears it, and it does not come back if the role is changed back.
+Ticking or clearing it takes effect on the person's next request, with no one
+signing in again; their menu shows or drops the pages the next time the app is
+opened or reloaded. Only an administrator sets it, never on their own sign-in,
+and never an API token or the AI assistant. Each change is in the audit log
+(table `users`, field `allow_payroll`) with who made it.
+
+### A role this version does not know
+
+Roles are checked when a user or an API token is saved, so a sign-in can only
+carry some other role if the company file was edited by hand, or was last
+used by a newer version that has a role this one has not heard of. Such a
+sign-in is not treated as any role (#1935). The person can sign in, and sees
+one sentence, that the sign-in has a role this version of SlowBooks Pro does
+not know, that nothing opens for it and that an administrator can set its
+role, with **Sign out**. Every other request is refused with the same
+sentence. An API token with such a role is refused the same way,
+whatever permissions it carries; revoke it and make a new one. To fix a
+sign-in, an administrator picks one of the four roles for it under Settings →
+Users and security → Users, or the newer version is installed.
+
 ## API tokens (programs, not people)
 
 A program (an AI agent, the receipt service, an import tool, a script) signs
 in with an API token instead of a password. An administrator makes one under
 **Settings → Users and security → API Tokens**: a label, a role and, if the program needs it,
 **Can make backups**, **Can read tax forms**, **Can run payroll** or **Can import**.
+**Hide donor identity** takes away instead of adding (its own section is below).
 **Limit to** holds the token to one API pack instead (below). The secret (`sbp_…`) is shown once and kept only as a
 SHA-256 hash, with its first ten characters as a hint in the list. The
 program sends it on every request as `Authorization: Bearer sbp_…`; no
@@ -292,7 +536,8 @@ What a token can do:
   have it.
 - With **Can read tax forms** ticked, on a token of any role (#1755): read
   `/api/tax-forms` (the 941, 940, W-2 and W-3, state unemployment, tax liability,
-  1099-NEC and 1096 figures, and their PDFs) and the local tax report with its
+  1099-NEC and 1096 figures, their PDFs, and the W-2 box 12 amounts entered
+  by hand, #1924) and the local tax report with its
   CSV (`GET /api/payroll/local-tax/report`, `/report/csv`), and nothing else:
   not pay runs, pay stubs, employee records, Form history or the rest of local
   tax, and never a write. It is for a program that fills in tax forms. A W-2
@@ -327,8 +572,9 @@ What a token can do:
 - With a pack chosen in **Limit to** (#1792): the operations of that API pack
   and nothing else, even where the role would allow more. The packs are **Tax
   preparation**, **Read-only tax preparation** (the same reads, and nothing
-  posted), **Payroll servicer** and **Receipt capture** ([API packs](api-packs.md)
-  lists each one's operations). The token's role and permissions are the pack's
+  posted), **Payroll servicer**, **Receipt capture**, **Job cost reporting**,
+  **Certified payroll filing**, **Estimating hand-off**, **Progress billing
+  and change orders**, **Field time**, **Subcontractor compliance** and **Route sales** ([API packs](api-packs.md) lists each one's operations). The token's role and permissions are the pack's
   own, and the pack can't be changed after the token is made. A call outside
   the pack is answered 403 with the pack's name.
 
@@ -355,6 +601,65 @@ sentence that says to revoke it and make a bookkeeper, accountant or
 read-only token for the program; Settings, API Tokens flags it in the list
 until it is revoked. No new administrator token can be made.
 
+### Hide donor identity
+
+A church or charity may want a program, or a trustee or auditor, to work the
+books without learning who gave (#1969). Tick **Hide donor identity** on an
+API token of any role, or on a user whose role is **Read-only** (Settings →
+Users and security). It is off unless an administrator ticks it, and it
+covers every customer in the file, whatever the company type calls them.
+
+With it ticked, amounts, funds, accounts, dates and document numbers stay as
+they are, so posting, reconciling and reporting work as before, and:
+
+- **Refused** (`403`, one sentence): donor and customer records and their
+  contacts (`/api/customers`, every method); past donors and mailing labels;
+  giving statements and acknowledgment letters (`/api/donors`); contributions
+  by donor (`/api/reports/income-by-customer`), a customer's statement and the
+  pledges report; statement and reminder lists, the email log and resale
+  permits; attachments and scanned receipts (a file's name and contents can
+  be anything); the audit log and a record's Activity (they hold the before
+  and after values of donor records); bank rules; the customer list exports
+  (`/api/csv/export/customers`, `/api/iif/export/customers`, `/api/iif/export/all`),
+  imports, backups, the accountant's copy and package; an invoice's payment
+  link and Stripe invoice; the built-in AI questions.
+- **Numbered**: everywhere else a donor would be named, the answer says
+  `Donor` and the donor's number, as in `Donor 1042`. The number is the
+  customer's id: it never changes, and it is the `customer_id` a program
+  sends to record a gift. This holds in the general ledger, the journal,
+  registers, deposits, invoices, sales receipts and payments, report
+  drill-downs, fund transactions, reconciliation and Find, in JSON, CSV,
+  print pages and PDFs. It covers the text the ledger saved when an entry was
+  made ("Payment from ..."), including a name the donor had before a rename.
+  A donor's email, phone and street address are numbered the same way, and
+  the address fields on an invoice are blank. A fund's **Donor / grantor**
+  box reads `Donor (name hidden)`.
+- **Searches**: a search whose text could match a donor's name, or part of
+  one, finds nothing. A search by a document number, an amount or a memo word
+  works as before. A list cannot be put in order by name.
+- **Files**: a file that is not text, a print page or a PDF made by SlowBooks
+  Pro is refused, because it cannot be read for names.
+- **Backups**: a token cannot have both **Hide donor identity** and **Can
+  make backups**; saving one with both is refused. A backup is the whole
+  company file.
+
+The limits, plainly:
+
+- A name someone typed into a memo, a description or a job's name is hidden
+  only where it is written as the donor's record has it (or had it). A
+  nickname, a misspelling or "the Smith family" cannot be recognized.
+- A line imported from the bank says what the bank wrote. It is numbered
+  where it holds the donor's name as the books have it, and not otherwise.
+- Because searches that touch a name find nothing, a short word that happens
+  to be inside some donor's name ("art" in "Martin") finds nothing either.
+- A word in the books that is also a donor's whole name is numbered wherever
+  it stands.
+- A list the app keeps in name order stays in that order.
+- A one-letter name is numbered in its own fields, not inside other text.
+
+The AI assistant connection uses API tokens, so the box on its token (in the
+token list) applies to it like any other.
+
 ## Email through Google or Microsoft
 
 Email sign-in with Google or Microsoft works the same on Server Edition as on
@@ -379,6 +684,10 @@ closes**, which keeps the last 5 (or 1 to 30) and never removes one made by
 hand ([backups.md](backups.md)). Copy them off the machine together with
 `C:\ProgramData\SlowBooksPro\.env`, which holds the keys the restored company
 needs, and with the recovery key of any encrypted company.
+
+On an install with a firm profile, a dated copy of it
+(`firm-directory-<date>.json`) is put in the same folder whenever a company
+backup is made and the profile has changed; see "A firm profile" below.
 
 Put a company back with **Settings → Backups → Backup / Restore → Restore**
 rather than by copying a file over it: a restore there signs everyone out of
@@ -418,6 +727,55 @@ and two people can work in two companies at the same time.
 - **A new company** made under Companies → + New Company joins the list at
   once. The administrator who made it opens it (Companies → Open) and sets it
   up. Nobody else on the network can set up a company nobody has set up yet.
+- **Start from a template** (#1961). A firm that sets up every client the same
+  way keeps one company as its standard and chooses it under **Start from** in
+  the + New Company dialog. The new company gets that company's chart of
+  accounts (every balance zero), items, classes, payment terms, sales tax
+  setup, document choices and templates, and feature switches. **Its
+  document wording comes too**: invoice notes and footers, statement and
+  giving-statement wording, and email templates. Check that wording for the
+  new company, since it was written for another. It gets
+  nothing that was entered there, no user, and no password, key or connection
+  of any kind; its name is the one you type. **Start from** lists the company
+  you are in and every other company where your sign-in (the same username
+  and password) is an administrator. A company where you have another
+  password, or are not an administrator, is not listed: open it and make the
+  new company from there. The new company's audit log says it was started
+  from another company and what was copied, without naming that company;
+  on an install with a firm profile, the firm's log names both.
+  With a company chosen, two check boxes appear, both off until you tick
+  them:
+  - **Bring its bank rules.** Each rule comes with its patterns, amounts,
+    direction, account, class, memo, priority and whether it is active.
+    Vendors, customers and jobs are never copied into a new company, so a
+    rule comes without them, and without the cost code and cost type that
+    go with a job. A rule that would then do nothing (it sets no account,
+    no class and no memo) is left out.
+  - **Bring its memorized journal entries.** Each arrives paused and set to
+    remind, with nothing entered and no job, and its next date moved
+    forward so it is not in the past. Nothing is entered until you open
+    Memorized transactions in the new company and resume one. Memorized
+    bills name a vendor and are left out, and so is a journal entry with a
+    line on Accounts Receivable or Accounts Payable. Recurring invoices are
+    not copied.
+
+  The message after the company is made says what came and what was left
+  out, and the new company's audit log keeps the counts.
+- **Many companies from a spreadsheet** (#1961). Companies → **New companies
+  from a spreadsheet…** makes a company for each row of a sheet: Company
+  Name, Legal Entity, Company Type, First Month of Fiscal Year and Start From
+  (the template, or blank for the type's standard starter). Download the
+  blank sheet from the page and keep its headings. The page shows every row
+  as it understood it, and every problem, before anything is made; after you
+  confirm it makes the companies one at a time and ends with a report you can
+  save. The same two check boxes as + New Company (bank rules, memorized
+  journal entries) are on the page, asked once for the whole run: they apply
+  to every row that starts from a company, and each such row's result says
+  what came with it. A row that is refused does not stop the others. One
+  sheet makes at most 500 companies. The first company of a run can take as
+  long as + New Company always has, some seconds to a minute on a modest
+  host; the rest are quick. Keep the page open until the report appears. Each new company is then opened and set up by an administrator, as
+  any new company is.
 - **API tokens** belong to the company they were made in. A token's request
   names that company with an `X-SlowBooks-Company: <file>.db` header; without
   it, the request goes to the company the server was started for. Settings,
@@ -445,6 +803,13 @@ and two people can work in two companies at the same time.
   token whose name starts with "AI assistant" (the AI assistant connection's
   own, or one made for SlowBooks Switchboard): it stops working when the
   administrator who made it is no longer an administrator of that company.
+- **Combined reports.** Reports → Combined Profit & Loss and Combined Balance
+  Sheet put the companies side by side, a column for each and a Total column,
+  for the same dates and basis. A person sees only the companies their sign-in
+  opens (the ones the company switch opens with a click), each with the role
+  that company gives them. The other company files are only read. Amounts
+  between the companies are not eliminated, and the report says so. An API
+  token or an AI assistant cannot run them.
 - **Starting the server** brings every company in the list up to this version
   before it serves any of them. A company that cannot be brought up (a failed
   migration, or a file encrypted under its own recovery key, which only opens
@@ -457,6 +822,280 @@ and two people can work in two companies at the same time.
 Customer pay links, the employee portal and payment-provider webhooks still
 reach only the company the server was started for (the last one opened on the
 host).
+
+## A firm profile: one sign-in for a firm's staff
+
+A bookkeeping or accounting firm keeps many clients' books on one install.
+With a **firm profile**, each person in the firm has one username and one
+password for all of them, kept in one place, and the sign-in screen asks who
+you are before it says anything about the companies.
+
+**Setting it up.** A firm profile is made on a new install, before any
+company is set up. The first screen asks two questions: *One business, or
+many clients?* and *Just me on this computer, or several people?* Choose
+**Many clients**, name the firm, and make the first person: the firm
+administrator. Then set up the first company, and add the others under
+Companies → + New Company. The firm's own books are just one more company to
+add whenever you like. (One business and just me is the setup
+SlowBooks Pro has always had. "Several people" turns nothing on by itself:
+when setup is done, SlowBooks Pro shows **Serve this office from this
+computer**, which says what will happen and asks first; where this computer
+cannot do that, it says why and points to this guide. With no company yet,
+the company list on the computer offers the same.) An install that already
+has companies gets a firm profile from Settings: see **An install that
+already has companies**, below.
+
+**Signing in.** The sign-in screen asks for a username and a password and
+nothing else. Before that, the server names no company, no username, no logo
+and no count of either. After it, the person sees only the companies they
+have a sign-in in, picks one, and switches between them from the topbar with
+no second password. A company they are not in is answered exactly like one
+that does not exist.
+
+- **Ten wrong passwords in a row from one computer lock that username at
+  that computer for 15 minutes**, on top of the limit on attempts from one
+  address. The person can still sign in at another computer, so nobody can
+  keep someone out by typing wrong passwords for them. (Computers that reach
+  the server through one shared address, such as a reverse proxy that does
+  not pass the caller's address on, count as one.) A locked username, an
+  unknown one and a wrong password all get the same answer: "Incorrect
+  username or password". Firm Staff shows a person whose sign-in is locked
+  at some computer, and until when.
+- A sign-in that sits at the company list ends after the same idle time as
+  any other sign-in.
+- **Forgot your password?** A firm administrator resets it (below). A firm
+  administrator who has forgotten their own has two ways back:
+  - **Use a recovery code**, anywhere the sign-in page opens: in a browser
+    on the network, and on a computer that serves the office. **Forgot your
+    password?**, then **Use a recovery code**: the username, one of their
+    ten recovery codes, and a new password twice. The code is used up, their
+    other sign-ins end, and the firm's log records it. See "Recovery codes"
+    below.
+  - In the SlowBooks Pro window on the computer that holds the books:
+    **Forgot your password?**, then **Set a new firm administrator
+    password**. It is offered in that window only, never in a browser or on
+    a server that serves the office, and asks for the recovery key first
+    when the open company file is encrypted under one. Their other sign-ins
+    end, and the firm's log records it.
+- A firm administrator reaches **Firm Staff** and the firm's companies from
+  the list of companies too, with no company open: **Firm staff and
+  companies**.
+
+**Recovery codes.** Every firm administrator has ten recovery codes, so one
+who forgets their password is not locked out of a server nobody sits at.
+
+- The codes are **shown once**, to the administrator themselves, right
+  after they have chosen their own password: when the firm profile is made
+  at first-run setup, when it is set up on an install that already has
+  companies, when a new firm administrator replaces their one-time password,
+  and at the next sign-in of a person whose role was changed to
+  administrator. The page has **Copy** and **Print**. Nothing opens until
+  the person ticks **I have saved these codes**. A page closed before the
+  tick shows a new set the next time, and the set not saved stops working.
+- **Each code works one time.** It sets a new password under **Forgot your
+  password?** → **Use a recovery code**. It can be typed with or without the
+  hyphens, in capitals or not. The letters O, I and L and the digits 0 and 1
+  are never in a code.
+- They are never shown again and never sent anywhere. The firm profile keeps
+  a scrambled form of each that a code cannot be read back from, so nobody,
+  the firm's other administrators and SlowBooks Pro support included, can
+  look them up. **Without the codes and without another firm administrator
+  there is no way back in** on a server; on a desktop install the reset in
+  the SlowBooks Pro window (above) still works.
+- A wrong code gets one answer, "That username and recovery code did not
+  work", whatever was wrong: the code, the username, a person who is not a
+  firm administrator, a sign-in that is off or one that is locked. Wrong
+  codes count with wrong passwords toward the same lock: ten in a row from
+  one computer lock that username at that computer for 15 minutes.
+- Firm Staff shows a firm administrator how many of their own codes are
+  left, and says so at the top, and on the list of companies, when **three
+  or fewer** are left.
+- **New recovery codes…** in Firm Staff makes a new set for the person
+  signed in, after their current password: the old codes stop working and
+  the new ten are shown once. Use it when the sheet is lost or most codes
+  are used. It is not a way back for someone who cannot sign in.
+- When another firm administrator **resets** a person's password, turns
+  their sign-in **off**, or changes their **role**, that person's codes stop
+  working. If they are a firm administrator afterwards, they are shown a new
+  set when they next choose their own password or sign in.
+- A recovery code sets the firm password and nothing else. It is not a
+  company's **recovery key** and opens no encrypted company file: a company
+  file encrypted under its own recovery key still asks for that key, as
+  before. A firm person's password never opened such a file.
+- An API token cannot use a code, make a set, or read a count.
+
+**Firm Staff** (Settings → Users and security → Firm Staff, for a firm
+administrator) lists the firm's people, adds one, changes a role, turns a
+sign-in off or on, and resets a password.
+
+- A new person gets a **one-time password**, shown once. They choose their
+  own at the first sign-in and nothing opens until they do. A reset works the
+  same way, and ends that person's open sign-ins.
+- **Turning a sign-in off ends that person's access to every company at
+  once**, open sign-ins included: their next request is refused.
+- The role in Firm Staff is the role a person **starts with in each new
+  company**. Each company keeps its own row for the person, so a company's
+  administrator can change the role there, or deactivate the person in that
+  company alone, under Settings → Users and security → Users. Rows that come
+  from the firm read "firm sign-in"; their password is not set there.
+- **A new person is added to every company the firm has**, with the role
+  chosen for them, unless **Add to every existing company** is cleared. They
+  are in every company made after that either way.
+- Beside a firm administrator who has used one of their recovery codes,
+  Firm Staff reads "recovered with a recovery code on" the date, and how
+  many they have left. Every firm administrator sees that line.
+- **Companies…** beside a person lists every company with their role in it,
+  changes one, and has **Add to Every Company** (with one role for all, or
+  the role they have in the firm) and **Take Out of Every Company**. Each
+  company answers for itself: done, already so, or skipped with the reason
+  (the company file is missing, it is encrypted and locked, it has not been
+  opened in this version yet, one of its own users has that username, or it
+  would be left with no active administrator). Nothing is skipped silently,
+  and running it again is safe: a company already as asked says so. A
+  person already in a company keeps the role that company gave them.
+  Removing turns the person's row off in each company and never deletes it:
+  the audit trail names it. Each company's audit log gets its line, and the
+  firm's log one line for the run with the counts.
+- With a few hundred companies this takes a while (about four seconds for
+  100 on an ordinary PC). It runs on its own and the page shows how far it
+  is; one such run at a time.
+- To put one person in one company from inside it, open it and choose them
+  under Users, **Firm staff not in this company**, then **Add to This
+  Company**.
+- The firm always keeps at least one active firm administrator, and a
+  company always keeps at least one active administrator.
+- Each change is a line in the firm's own log (**Firm activity…** on the same
+  page; the file is `firm-audit.log` in the data folder): who did it, when,
+  and what changed, never a password. A role change made inside a company is
+  in that company's audit log, as always.
+- Only firm administrators add a company on a firm's install.
+
+**A company's own users.** A company can still have users of its own, with
+their own passwords: a client who reads their books, say. Since the firm's
+sign-in screen lists no companies, they sign in at **the company's own
+sign-in address**. A firm administrator makes it under Users (**Make the
+Address**); it looks like `http://<server>:3001/?company=<code>`. Send it to
+the client with their username. **Make a New Address** replaces it, and the
+old one stops working. A company's own user reaches that company only.
+
+**An install that already has companies.** An administrator signed in to a
+company, with that company's own username and password, opens Settings →
+Users and security → **Firm profile** → **Set up a firm profile…**. The
+screen says what changes before it asks, and it is worth reading twice:
+
+- **On a server that serves several companies, it takes an administrator's
+  sign-in for every one of them.** A firm profile changes the sign-in page
+  of each company, so one company's administrator cannot set it up over the
+  others. Your own sign-in covers the companies you administer with the
+  password you type; for any other company, **Add another administrator's
+  sign-in** takes that company's administrator's username and password (up
+  to ten). If a company is left unproved, the screen names it and nothing
+  is changed. A company nobody has set up yet needs no sign-in. When a
+  sign-in added there is not an administrator's in any company, the Audit
+  Log of the company you are signed in to gets a line (`firm_profile`,
+  CHECK) with how many were given and how many opened nothing, never what
+  was typed.
+
+- **The sign-in page changes for everyone at once.** It asks for a firm
+  username and password and names no company. The next time anyone else
+  opens SlowBooks Pro they see that page, and their own username and
+  password do not open it.
+- You become the firm's first administrator, with a firm username and
+  password you choose. Your sign-in in each company stays as it is; it is
+  not turned into the firm's.
+- **No company is changed.** Every company gets a sign-in address of its own
+  (`http://<server>:3001/?company=<code>`), and until a company is brought
+  into the firm that address is how its people sign in, with the usernames
+  and passwords they have. The firm's page lists every address, with **Copy**
+  and **Copy every address**: hand them out before you tell people about
+  the change. In the SlowBooks Pro window on the computer itself, which has
+  no address bar, the firm's sign-in has **Not one of the firm's staff?** →
+  **Sign in to this company with its own sign-in**.
+
+**Bringing a company in** is done on the firm's page (**Firm staff and
+companies** on the list of companies, or Settings → Firm profile →
+**Companies and the firm…**), and only on the word of one of that company's
+own administrators: type that company's administrator username and password
+and choose **Check**. It is checked against each company that is not in the
+firm, so one sign-in used in several companies proves them all; a company it
+does not open is left exactly as it is. Nobody gains a company they could not
+already open. A check that any company refuses counts as a failed one, and
+ten failed checks in a row lock checking for 15 minutes; a company nobody has
+set up needs no check and does not count either way. Then, for each company
+proved:
+
+- a backup of the company is made first (it is among the company's backups,
+  named `…-before-firm.db`), and a copy of the firm profile is put beside
+  the backups;
+- the firm's staff get rows in it with their firm roles;
+- **each of its own users stays one of the company's own**, with the
+  password they have, unless you say that user is one of the firm's people.
+  A user matched that way signs in with the firm's username and password
+  from then on and keeps the role they had in the company;
+- the company keeps at least one active administrator throughout, or it is
+  left as it is.
+
+A company nobody has set up yet needs no proof and starts with the firm's
+staff. A company left out keeps working as it always did, at its own
+address, for as long as you like.
+
+**Remove the firm profile** (on the firm's page, for a firm administrator,
+with their password) is the way back. The screen says exactly what it does
+and looks at every company first:
+
+- it is allowed only when every company of the firm has an active
+  administrator of its own, with a password of its own. A company that has
+  none is named, and can be given one in the same step (one username and
+  password, used for each such company). If any company still stops it,
+  **nothing is changed anywhere**;
+- a backup of each company is made first;
+- in each company the firm's people are turned off, not deleted, and the
+  company goes back to its own sign-in page;
+- the firm profile file is moved aside in the data folder as
+  `firm-removed-<date>.json`, not deleted, and you are signed out.
+
+**When a client's books leave the firm.** Before the company file goes to
+the client or to another bookkeeper, add a user in it with the Admin role
+and a password of its own (Users → + Add User). Firm sign-ins work only
+beside the firm profile they came from: on any other install those rows
+cannot sign in, by a password or any other way, and the file still opens
+with its own administrator. A company file from a firm that has no
+administrator of its own cannot be set up again from the sign-in screen by
+whoever holds it; restore a backup on the firm's install and add one.
+
+**Programs and the AI assistant.** An API token still belongs to one
+company. No token, and no AI assistant connection, can read or change the
+firm profile or Firm Staff. On a firm's install a token's request has to name
+its company (`X-SlowBooks-Company`), as on any server with several companies.
+
+**Where it is kept.** The firm profile is one file, `firm.json`, in the data
+folder (`C:\ProgramData\SlowBooksPro\data` on a Server Edition install,
+`%LOCALAPPDATA%\SlowBooksPro\data` on the Windows desktop app,
+`~/Library/Application Support/SlowBooksPro/data` on a Mac,
+`~/.slowbookspro/data` on Linux). It holds the firm's name, each person's
+username, name, role and whether they are active, and their password as an
+Argon2id hash; never a password itself. On macOS and Linux only the account
+that runs SlowBooks Pro can read it (mode 600); on Windows it has the data
+folder's own permissions, which the Server Edition installer limits to
+SYSTEM and Administrators. Every change is written whole, so a crash leaves
+the old file or the new one. The one before the last change is kept beside
+it as `firm.json.bak`.
+
+**Backing it up.** Each time a company backup is made, a dated copy of the
+firm profile (`firm-directory-<date>.json`) is put in the same `backups`
+folder when it has changed; the newest ten are kept. Copy the backups folder
+off the machine as before and the firm profile goes with it. To put one
+back, stop SlowBooks Pro, copy it over `firm.json` in the data folder, and
+start it again. **A company backup does not hold the firm's passwords**, and
+a restored company's firm sign-ins work only beside the firm profile they
+came from, so keep the two together.
+
+**Not yet.** A firm profile needs the desktop app or Windows Server Edition
+for now: a Docker or PostgreSQL server shows the usual first-run setup and
+has none, and an install with single sign-on set up is not offered one. Signing in with an identity provider (OIDC) is not part of the
+firm sign-in. In the desktop app, the company picker on the computer itself
+still lists that computer's company files; the firm sign-in decides who
+opens one.
 
 ## Reaching it from outside the office
 
@@ -478,6 +1117,9 @@ whoever reaches it, and the session cookie travels unencrypted.
   Follow the tunnel provider's own documentation for the steps.
 - **A cloud server** running the Docker image behind a real certificate is
   the right answer when the books should live off-site: [cloud-hosting.md](cloud-hosting.md).
+
+The first two are set up step by step, for one accountant, in
+[remote-access-for-your-accountant.md](remote-access-for-your-accountant.md).
 
 **Installing it as an app on a phone.** A phone or a computer can install
 SlowBooks Pro as an app (its own window and the turtle for an icon: Chrome and
@@ -527,6 +1169,8 @@ is the started company's, or the turtle, never another company's picture.
   alone and turns Server Edition mode off (the sidebar no longer says so and
   the sign-in screen lists no companies). Keep the LAN bind and let the
   firewall rule decide who reaches it.
+- A firm profile (one sign-in for a firm's staff) is made on a new install
+  only, and not on a Docker or PostgreSQL server; see "A firm profile" above.
 
 ## Troubleshooting
 

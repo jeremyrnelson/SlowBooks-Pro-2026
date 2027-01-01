@@ -102,6 +102,10 @@ from app.models.document_audit import DocumentAudit
 from app.models.portal_access import PortalAccess
 from app.models.reseller_permit import ResellerPermit
 from app.models.payroll import Employee, PayRun, PayStub
+from app.models.stub_emails import (  # noqa: F401 — registers the tables
+    PayStubEmail,
+    PayStubEmailSchedule,
+)
 
 # Tier 1: Full payroll / HR system
 from app.models.time_entries import TimeEntry
@@ -127,6 +131,9 @@ from app.models.payroll_opening import (  # noqa: F401 — registers the tables
     PayrollOpeningQuarter,
     PayrollOpeningStateBalance,
 )
+
+# W-2 box 12 amounts entered by hand: code TT, qualified overtime (#1924)
+from app.models.w2_box12 import W2Box12Amount  # noqa: F401 — registers the table
 
 # Tier 3: HR onboarding
 from app.models.hr import OnboardingTask

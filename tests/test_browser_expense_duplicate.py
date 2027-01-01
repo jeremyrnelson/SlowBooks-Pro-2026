@@ -1,4 +1,4 @@
-"""Duplicate an expense, and a late receipt scan is dropped.
+"""Duplicate an expense, and keep a late receipt scan for review.
 
 Duplicate (QuickBooks' Edit -> Duplicate Check): the Expenses list offers
 Duplicate on each expense. It opens Enter Expense filled in with the same
@@ -8,7 +8,7 @@ a void expense can be copied too.
 
 A late scan: a receipt scan still reading when its form is cancelled, or
 when another form opens, no longer lands in the form open by then. The
-result is dropped and its stored image deleted.
+stored image stays available for review.
 
 Reuses the contrast sweep's books and harness (tests/test_theme_contrast.py).
 Skipped, as one module, where playwright or its Chromium is not installed.
@@ -125,9 +125,9 @@ def test_a_void_expense_can_be_duplicated(browser, company, client, paid):
         page.close()
 
 
-def test_a_scan_still_reading_when_the_form_is_cancelled_is_dropped(browser, company):
+def test_a_late_scan_is_kept_without_filling_the_next_form(browser, company):
     """The scan's answer is held back until after Cancel and a new form:
-    it must not fill that form, and its stored image is deleted."""
+    it must not fill that form, and its stored image is kept."""
     page, handled = _open(browser, company)
     try:
         _visit(page, handled, "#/expenses")
@@ -137,8 +137,7 @@ def test_a_scan_still_reading_when_the_form_is_cancelled_is_dropped(browser, com
             window.fetch = (url, opts) => {
                 if (String(url).includes('/api/ocr/receipt')) {
                     return new Promise(res => { window._answer = () => res(new Response(
-                        JSON.stringify({ ocr_available: true, intake_id: 77,
-                                         vendor: 'Late Scan Ltd', total: 999.99 }),
+                        JSON.stringify({ state: 'waiting', intake_id: 77 }),
                         { status: 200, headers: { 'Content-Type': 'application/json' } })); });
                 }
                 if (String(url).includes('/api/ocr/intake/')
@@ -160,8 +159,123 @@ def test_a_scan_still_reading_when_the_form_is_cancelled_is_dropped(browser, com
         settle(page, handled)
         page.evaluate("async () => { window._answer(); await window._scanning; }")
         assert page.evaluate("() => window._applied") == 0
-        assert page.evaluate(
-            "() => window._deleted.some(u => u.endsWith('/api/ocr/intake/77'))"
+        assert page.evaluate("() => window._deleted") == []
+        page.evaluate("() => closeModal()")
+    finally:
+        page.close()
+
+
+def test_closed_form_receipt_opens_from_corner_and_dashboard(
+    browser, company, monkeypatch
+):
+    from tests.test_company_files import _scan
+    from tests.splash import NO_SPLASH
+
+    page, handled = _open(browser, company)
+    try:
+        _visit(page, handled, "#/expenses")
+        page.evaluate(NO_SPLASH)
+        page.evaluate("async () => { await ExpensesPage.showForm(); }")
+
+        key = _scan(company, monkeypatch)
+        page.evaluate(
+            """key => {
+            ScanHelper.upload = async () => ({state:'waiting', intake_id:key});
+            ScanHelper.scan(null, ExpensesPage._applyScan);
+            closeModal();
+        }""",
+            key,
+        )
+        notice = page.locator("#toast-container .toast").filter(
+            has_text="Your receipt from ACME OFFICE SUPPLY is ready"
+        )
+        notice.get_by_text("Open").click(timeout=8000)
+        page.wait_for_function(
+            "() => document.querySelector('#expense-form [name=amount]')?.value === '76.93'"
+        )
+        page.evaluate("() => closeModal()")
+        _visit(page, handled, "#/")
+        page.evaluate("""async () => {
+            const data = await API.get('/dashboard/data?ids=receipts_review');
+            document.querySelector('#page-content').innerHTML = DashboardPage.renderers.receipts_review(data.receipts_review);
+        }""")
+        row = page.locator("[data-receipt-id]")
+        assert "Ready" in row.inner_text()
+        row.get_by_text("Bill", exact=True).click()
+        page.wait_for_function(
+            "key => !!document.querySelector('#bill-form') && ScanHelper._intakeId === key",
+            arg=key,
+        )
+    finally:
+        page.close()
+
+
+def test_multi_receipt_upload_review_discard_and_open(
+    browser, company, monkeypatch, tmp_path
+):
+    from app.services import ocr_engines
+    from tests.splash import NO_SPLASH
+    from tests.test_company_files import PNG_ACME
+
+    class _FakeEngine:
+        def unavailable_reason(self):
+            return None
+
+        def recognize(self, _data):
+            return ocr_engines.OcrResult(
+                text="ACME OFFICE SUPPLY\n08/14/2026\nTOTAL $76.93\n",
+                words=[],
+                engine="fake",
+                language="eng",
+            )
+
+    monkeypatch.setattr(ocr_engines, "get_engine", lambda *_a, **_k: _FakeEngine())
+    monkeypatch.setattr(
+        ocr_engines,
+        "engine_status",
+        lambda *_a, **_k: {
+            "available": True,
+            "version": "1.0",
+            "languages": ["eng"],
+            "engine": "fake",
+        },
+    )
+
+    f1 = tmp_path / "receipt-one.png"
+    f2 = tmp_path / "receipt-two.png"
+    f1.write_bytes(PNG_ACME)
+    f2.write_bytes(PNG_ACME)
+
+    page, handled = _open(browser, company)
+    try:
+        _visit(page, handled, "#/expenses")
+        page.evaluate(NO_SPLASH)
+        page.evaluate("() => { ScanHelper._uploadPaceMs = 10; }")
+        page.get_by_role("button", name="Scan Receipts").click()
+        page.locator("#receipt-exp-files").set_input_files([str(f1), str(f2)])
+
+        page.locator(".receipt-batch-progress", has_text="2 of 2 ready").wait_for(
+            timeout=10000
+        )
+        rows = page.locator("#expenses-receipt-review [data-receipt-id]")
+        assert rows.count() == 2
+        assert "Ready" in rows.nth(0).inner_text()
+        assert "ACME OFFICE SUPPLY" in rows.nth(0).inner_text()
+
+        # Discard the first receipt after confirming.
+        rows.nth(0).get_by_text("Discard", exact=True).click()
+        page.locator(".choice-overlay").get_by_role("button", name="OK").click()
+        page.locator(
+            "#toast-container .toast", has_text="Receipt scan discarded"
+        ).wait_for(timeout=5000)
+        page.wait_for_function(
+            "() => document.querySelectorAll('#expenses-receipt-review [data-receipt-id]').length === 1"
+        )
+
+        # Open the remaining ready receipt into an Expense form.
+        rows.nth(0).get_by_text("Expense", exact=True).click()
+        page.wait_for_function(
+            "() => document.querySelector('#expense-form [name=amount]')?.value === '76.93'"
         )
         page.evaluate("() => closeModal()")
     finally:

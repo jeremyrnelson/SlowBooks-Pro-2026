@@ -201,6 +201,8 @@ const ItemsPage = {
             track_inventory:false, quantity_on_hand:0, reorder_point:0,
             asset_account_id:'', avg_cost:0 };
         if (id) item = await API.get(`/items/${id}`);
+        // the version the form was opened with: a save after someone else changed it is refused (#1949)
+        ItemsPage._openedVersion = (item && item.version) || null;
 
         const accounts = await API.get('/accounts');
         let refused = new Set();
@@ -411,7 +413,7 @@ const ItemsPage = {
         }
 
         try {
-            if (id) { await API.put(`/items/${id}`, data); }
+            if (id) { await API.put(`/items/${id}`, data, { version: ItemsPage._openedVersion }); }
             else { await API.post('/items', data); }
             if (pendingAdjust) {
                 await API.post(`/items/${id}/adjust`, pendingAdjust);
@@ -421,7 +423,7 @@ const ItemsPage = {
             }
             if (andNew) await SaveAndNew.next(() => ItemsPage.showForm());
             else App.refresh();
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { if (err.alreadySaid) return; toast(err.message, 'error'); }
     },
 
     // ----- Phase 11: manual inventory adjustment -----
@@ -451,7 +453,10 @@ const ItemsPage = {
             // its number, so the line says which adjustment it was part of;
             // its name opens the adjustment whole, every item's line
             const srcWord = m.source_type === 'inventory_adjustment' ? 'Inventory adjustment' : m.source_type;
-            const src = m.source_type === 'inventory_adjustment' && m.source_id
+            // a starting quantity from before 2.27.0, recorded by an update:
+            // it has no document to number, and its memo says what it is
+            const src = m.source_type === 'starting_quantity' ? 'Starting quantity'
+                : m.source_type === 'inventory_adjustment' && m.source_id
                 ? `<button type="button" class="btn btn-sm btn-secondary" onclick="ItemsPage.showAdjustment(${Number(m.source_id)}, ${Number(id)})" title="Open this adjustment: every item it changed">Inventory adjustment #${Number(m.source_id)}</button>`
                 : m.source_type
                     ? `${escapeHtml(srcWord)}${m.source_id ? ' #' + m.source_id : ''}`

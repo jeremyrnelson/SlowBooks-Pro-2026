@@ -31,7 +31,9 @@ The body carries your text plus:
   Docker and a plain source run), and the browser when
   relevant; and
 - the **last ~50 lines of the log** (`launcher.log` on a native desktop
-  install), **redacted before it is placed**: emails, personal and company
+  install), for **an administrator signed in** (the log is the whole
+  server's, so the other roles send the request without it and the form says
+  so), **redacted before it is placed**: emails, personal and company
   names, dollar amounts, account and routing numbers, street addresses, phone
   numbers and tax IDs become bracketed tokens like `[email]`, `[name]` and
   `[amount]`. Timestamps, log levels and stack traces stay readable.
@@ -52,8 +54,10 @@ to keep the body short. Use **Copy diagnostics** to copy the full,
 untrimmed block to the clipboard and paste it into your email yourself.
 
 On a native desktop install, **Reveal log file** opens the log's folder in
-Finder, Explorer or your Linux file manager. The button is hidden where there
-is no local folder to open.
+Finder, Explorer or your Linux file manager. It is offered only to an
+administrator who is signed in, as the log lines above are, or on a company
+with no sign-in set up. The button is hidden where there is no local folder to
+open.
 
 > Support emails, including any logs you attach, are stored in our private
 > project tracker (Basecamp).

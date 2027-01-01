@@ -137,8 +137,12 @@ from app.routes import analytics
 # Phase 9.7: Single-user authentication
 from app.routes import auth as auth_routes
 from app.routes import oidc as oidc_routes
+from app.routes import firm as firm_routes
+from app.routes import firm_companies as firm_companies_routes
+from app.routes import firm_conversion as firm_conversion_routes
 
 # System info + update check (desktop installs)
+from app.routes import office_serving as office_serving_routes
 from app.routes import system as system_routes
 
 # In-app "Contact support": read-only diagnostics for the mailto form
@@ -171,6 +175,7 @@ from app.services.auth import (
     signed_in_to_another_company as _signed_in_to_another_company,
     check_session_user as _check_session_user,
     SESSION_VERSION_KEY as _SESSION_VERSION_KEY,
+    SESSION_PAYROLL_KEY as _SESSION_PAYROLL_KEY,
     ANOTHER_COMPANY_MESSAGE as _ANOTHER_COMPANY_MESSAGE,
     IDLE_EXPIRED_MESSAGE as _IDLE_EXPIRED_MESSAGE,
     RESTARTED_MESSAGE as _RESTARTED_MESSAGE,
@@ -195,6 +200,7 @@ from app.services.request_context import acting_username as _acting_username
 from app.services.request_context import acting_source as _acting_source
 from app.services.request_context import import_source as _import_source
 from app.services.request_context import pay_link_hidden as _pay_link_hidden
+from app.services import donor_privacy as _donor_privacy
 from app.services.request_context import (
     closing_date_password as _closing_date_password,
 )
@@ -203,10 +209,17 @@ from app.services.closing_date import (
     password_from_header as _closing_password_from_header,
 )
 from app.services import api_packs as _api_packs
+from app.services import quiet_meter as _quiet_meter
 from app.services.settings_service import (
     ENCRYPTED_SETTINGS_KEYS as _ENCRYPTED_SETTINGS_KEYS,
 )
 from app.services import access_log as _access_log  # noqa: F401  (its filter)
+from app.models.users import is_known_role
+from app.routes._roles import (
+    UNKNOWN_ROLE_HEADER,
+    UNKNOWN_ROLE_REFUSAL,
+    UNKNOWN_ROLE_TOKEN_REFUSAL,
+)
 from app.services.api_token_service import ADMIN_TOKEN_REFUSAL
 from app.services.api_token_service import from_the_link_itself as _from_the_link
 from app.services.api_token_service import is_link_label as _is_link_label
@@ -704,6 +717,13 @@ async def lifespan(app: FastAPI):
     from app.services import stripe_invoicing_schedule as _stripe_schedule
 
     _stripe_checks = _stripe_schedule.start()
+    # Scheduled pay stub emails (#1950): looked at a minute after the start
+    # and every fifteen minutes, so a run scheduled for today goes out
+    # while the app is open, and one whose day passed while it was closed
+    # goes out when it is opened again
+    from app.services import stub_emails as _stub_emails
+
+    _stub_email_task = _stub_emails.start()
     # Sign in with Google or Microsoft: a weekly refresh keeps the saved
     # sign-in from expiring while email goes unsent
     from app.services import email_oauth_keepalive as _email_keepalive
@@ -714,6 +734,18 @@ async def lifespan(app: FastAPI):
     from app.services import switchboard_link as _claude_line
 
     _claude_line.start_in_background()
+    # A Server Edition host that may update itself overnight (#1991): off
+    # unless an administrator turned it on; never a reason not to boot.
+    try:
+        from app.services import auto_update_server as _auto_update_server
+
+        _auto_update_server.start()
+        # the desktop app: how the last install ended, and the next download
+        from app.services import auto_update_desktop as _auto_update_desktop
+
+        _auto_update_desktop.start()
+    except Exception as exc:
+        _start_up_failure("automatic updates", exc)
     try:
         yield
     finally:
@@ -722,6 +754,7 @@ async def lifespan(app: FastAPI):
         _claude_line.stop_owed_retry(timeout=1.0)
         await _scheduler.stop(_auto_enter)
         await _scheduler.stop(_stripe_checks)
+        await _scheduler.stop(_stub_email_task)
         await _email_keepalive.stop(_email_keepalive_task)
         # #1538: the backup at close, when an administrator turned it on.
         # A server the desktop launcher started has usually been asked for
@@ -1293,9 +1326,22 @@ _AUTH_EXEMPT_RE = _re.compile(
 # Server Edition RBAC — coarse route-group policy, enforced centrally.
 #
 #   admin       everything
-#   bookkeeper  everything except administrative writes (users, settings,
-#               backups, companies, migration imports)
-#   readonly    GET/HEAD/OPTIONS only
+#   bookkeeper  every read but payroll and HR; every write of the daily
+#               books; no administrative write (users, tokens, settings,
+#               backups, companies, migration imports, employees, the bank
+#               connections: _ADMIN_WRITE_PREFIXES)
+#               ... with "Can run payroll" ticked on the user (#2010), also
+#               what a Bookkeeper token with that box reaches
+#               (_is_token_payroll_route): pay runs, tax forms, benefits,
+#               deductions, union payroll, and an employee's record and pay;
+#               and, for the person only, the direct deposit file and the
+#               weekly timesheets (_is_person_payroll_route)
+#   accountant  every read but payroll, HR and the employee directory;
+#               writes journal entries and the reclassify tool only (#340)
+#   readonly    GET/HEAD/OPTIONS only; not the audit log
+#   any other   nothing (#1935)
+#
+# tests/role_route_matrix.txt lists every operation against each of these.
 #
 # Legacy sessions (issued before the principal model) carry no role and
 # are treated as admin — they belong to the operator by definition.
@@ -1332,6 +1378,10 @@ _ADMIN_WRITE_PREFIXES = (
     # The saved invoice messages are company settings by another name
     # (#392): kept under Settings, written by an administrator.
     "/api/invoice-messages",
+    # The email templates are company settings too, kept under Settings:
+    # changing one, previewing what was typed and sending a test are an
+    # administrator's (2.34.1). Every role still reads them.
+    "/api/email-templates",
     # The terms list is company setup too (#664): kept under Settings.
     "/api/payment-terms",
     # Cost categories (#1206): kept under Settings, and they decide which
@@ -1343,6 +1393,14 @@ _ADMIN_WRITE_PREFIXES = (
     # Update now (#765): downloading and opening an installer is an
     # administrator's (the route also refuses any API token).
     "/api/system/app-update",
+    # Serve this office from this computer (#1961): asking Windows to make
+    # this computer the office's server is an administrator's (the routes
+    # also refuse any API token).
+    "/api/server-edition",
+    # Install updates automatically (#1991): the choice is an
+    # administrator's (the route also refuses any API token). Every role
+    # reads whether it is offered.
+    "/api/system/auto-update",
 )
 # HR and payroll are admin functions, reads included: pay stubs, W-2s and
 # 941s, NACHA files, benefit elections, garnishments and onboarding
@@ -1411,6 +1469,10 @@ def _is_hr_sensitive(path: str) -> bool:
 
 
 def _role_allows(role: str, method: str, path: str) -> bool:
+    # A role this version does not define is allowed nothing (#1935): it
+    # used to fall through to the bookkeeper's rules at the end.
+    if not is_known_role(role):
+        return False
     if role == "admin":
         return True
     # Making a print page's one-time address (#823) is a read whatever the
@@ -1449,6 +1511,11 @@ def _role_allows(role: str, method: str, path: str) -> bool:
 # list them, download one. Restore is not here, and is refused to every
 # token before the role is asked.
 _TOKEN_BACKUP_DOWNLOAD_RE = _re.compile(r"^/api/backups/download/[^/]+$")
+COMBINED_REPORTS_PREFIX = "/api/reports/combined-"
+from app.services.combined_reports import (  # noqa: E402
+    NO_TOKENS as COMBINED_REPORTS_TOKEN_REFUSAL,
+)
+
 BANK_DOCUMENTS_PREFIX = "/api/ledgersync/documents"
 BANK_DOCUMENTS_TOKEN_REFUSAL = (
     "An API token cannot read bank statements or check images: they show "
@@ -1481,7 +1548,11 @@ _TOKEN_PAYROLL_EMPLOYEE_RE = _re.compile(
 # The NACHA file decrypts every employee's full routing and account number
 # and takes the company's originating account from the request: a bank
 # credential, so it stays with a signed-in administrator, grant or not.
-_TOKEN_PAYROLL_NEVER_RE = _re.compile(r"^/api/payroll/[^/]+/nacha(/|$)")
+# Emailing pay stubs (#1950) sends payroll papers out of the company and
+# locks them with each employee's password: the same, for every method.
+_TOKEN_PAYROLL_NEVER_RE = _re.compile(
+    r"^/api/payroll/(?:[^/]+/nacha|(?:[^/]+/)?stub-emails)(/|$)"
+)
 
 
 # What a token's "Can read tax forms" permission reaches (#1755): the tax
@@ -1505,6 +1576,28 @@ def _is_token_payroll_route(method: str, path: str) -> bool:
     if any(_under(path, p) for p in _TOKEN_PAYROLL_PREFIXES):
         return True
     return method != "DELETE" and bool(_TOKEN_PAYROLL_EMPLOYEE_RE.match(path))
+
+
+# What a Bookkeeper's SIGN-IN with the box reaches beyond a token's: the rest
+# of running payroll that a person at the screen does. The direct deposit
+# file for a processed run, from the originating account saved in Settings
+# (a read: the POST that takes another originating account in its body stays
+# an administrator's), and the employees' weekly timesheets with their
+# review and the hours report that feeds a pay run. Never a token's.
+_PERSON_PAYROLL_PREFIXES = (
+    "/api/time-entries/weekly",
+    "/api/time-entries/hours-report",
+)
+# Only the file itself: emailing pay stubs (#1950) stays an administrator's.
+_PERSON_NACHA_RE = _re.compile(r"^/api/payroll/[^/]+/nacha/?$")
+
+
+def _is_person_payroll_route(method: str, path: str) -> bool:
+    if _is_token_payroll_route(method, path):
+        return True
+    if method in ("GET", "HEAD") and _PERSON_NACHA_RE.match(path):
+        return True
+    return any(_under(path, p) for p in _PERSON_PAYROLL_PREFIXES)
 
 
 def _is_token_tax_form_route(method: str, path: str) -> bool:
@@ -1531,6 +1624,8 @@ def _role_refusal(role: str, method: str = "POST", path: str = "") -> str:
     employee routes are an administrator's even to read); the others keep
     the one the pages pin. A read that is a step in sending (the pay link,
     #822) says whose it is, to either role."""
+    if not is_known_role(role):
+        return UNKNOWN_ROLE_REFUSAL
     if method in _READ_METHODS and _SENDING_READ_RE.match(path):
         return PAY_LINK_REFUSAL
     if role == "accountant":
@@ -1578,6 +1673,13 @@ def api_token_refusal(request: Request):
     auth_header = request.headers.get("authorization") or ""
     if auth_header.startswith("Bearer "):
         token_principal = _resolve_api_token(auth_header[7:].strip())
+        if request.scope.get(_COMPANY_NOT_NAMED):
+            # On a firm's install (#1961) the token named a company this
+            # server does not serve: it is answered as a secret that matches
+            # nothing, after the same lookup, so the answer does not say
+            # which company files exist. Whatever the lookup found in the
+            # company the server was started for is not the token's.
+            token_principal = None
     if token_principal is not None and token_principal.get("revoked"):
         # A revoked token says so (#434): the client that holds it is
         # usually unattended, and "Not authenticated" sent its operator
@@ -1663,9 +1765,19 @@ async def _require_session(request: Request, call_next):
         or path.startswith(_AUTH_EXEMPT_PREFIXES)
         or _AUTH_EXEMPT_RE.match(path)
     ):
+        # The quiet meter (#1991): the portal, the pay page and a print
+        # sheet are someone using this server, with no sign-in to say so.
+        _quiet_meter.touch_public(path)
         return await call_next(request)
     token_principal = None
     token_grant = False
+    # Can run payroll on a Bookkeeper's sign-in (#2010): off until the user's
+    # row, re-read below, says otherwise.
+    session_payroll = False
+    # Hide donor identity (#1969): off until the token or the Read-only
+    # user's row says otherwise below.
+    hide_donors = False
+    _donor_privacy.begin(False)
     if request.session.get("authenticated") is True:
         if _signed_in_before_this_start(request.session):
             # Settings -> "Ask for the password each time SlowBooks Pro
@@ -1725,6 +1837,17 @@ async def _require_session(request: Request, call_next):
             if request.session.get("role") != db_role:
                 request.session["role"] = db_role
             request.session[_SESSION_VERSION_KEY] = db_version
+            # The box, from the row the lookup above has just read: ticked,
+            # cleared, the role changed or the user turned off, it is this
+            # request's answer. A session that names no row never has it.
+            session_payroll = (
+                role == "bookkeeper"
+                and request.session.get(_SESSION_PAYROLL_KEY) is True
+            )
+            if role == "readonly":
+                hide_donors = await run_in_threadpool(
+                    _donor_privacy.user_hides, request.session
+                )
         else:  # "skip": a legacy / desktop session that names no user row
             role = request.session.get("role") or "admin"
     else:
@@ -1769,6 +1892,16 @@ async def _require_session(request: Request, call_next):
                     "detail": "An API token cannot reach the AI assistant connection."
                 },
             )
+        # Serving the office from this computer (#1961) changes the computer,
+        # not the books: a signed-in administrator's, at the window, never a
+        # token's and so never the AI assistant's, whatever its role.
+        if path.startswith("/api/server-edition"):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "An API token cannot serve the office or stop serving it."
+                },
+            )
         # A bank's statements and its check images show whole account and
         # routing numbers and signatures: a signed-in person's to open, never
         # a token's and so never the AI assistant's, whatever its role. The
@@ -1778,6 +1911,14 @@ async def _require_session(request: Request, call_next):
                 status_code=403,
                 content={"detail": BANK_DOCUMENTS_TOKEN_REFUSAL},
             )
+        # A combined report (#1983) reads several company files: a signed-in
+        # person's, who is checked against each one. A token works in the
+        # one company it was made in, so it (and the AI assistant) gets none.
+        if path.startswith(COMBINED_REPORTS_PREFIX):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": COMBINED_REPORTS_TOKEN_REFUSAL},
+            )
         # Restoring a backup replaces the whole company: a signed-in
         # administrator's, never a token's, whatever its role (#434).
         if path.startswith("/api/backups/restore"):
@@ -1786,7 +1927,10 @@ async def _require_session(request: Request, call_next):
                 content={"detail": TOKEN_RESTORE_REFUSAL},
             )
         role = token_principal["role"]
-        allow_backups = bool(token_principal.get("allow_backups"))
+        hide_donors = bool(token_principal.get("hide_donor_identity"))
+        # ... and a token that hides donor identity makes no backups, even
+        # if its row says both (#1969): a backup is the whole company file.
+        allow_backups = bool(token_principal.get("allow_backups")) and not hide_donors
         # "Can run payroll" and "Can import" (#755) ride on a bookkeeper's
         # role only; Settings refuses them on any other, and a row that
         # carries one anyway gets nothing from it.
@@ -1808,6 +1952,7 @@ async def _require_session(request: Request, call_next):
             "allow_payroll": allow_payroll,
             "allow_imports": allow_imports,
             "allow_tax_forms": allow_tax_forms,
+            "hide_donor_identity": hide_donors,
             "pack": limit,
         }
         # Permissions an administrator set on the token, on top of its role:
@@ -1821,12 +1966,45 @@ async def _require_session(request: Request, call_next):
             or (allow_tax_forms and _is_token_tax_form_route(request.method, path))
         )
 
+    # A role this version does not define (#1935: a file edited by hand, or
+    # one a newer version wrote) is refused here, before a token's
+    # permissions or a person's own preferences are asked: those ride on a
+    # role, and this one is not known. Sign-in status and Sign out are under
+    # /api/auth/, which never reaches this gate, so the page can say why.
+    if not is_known_role(role):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": (
+                    UNKNOWN_ROLE_REFUSAL
+                    if token_principal is None
+                    else UNKNOWN_ROLE_TOKEN_REFUSAL
+                )
+            },
+            headers={UNKNOWN_ROLE_HEADER: "1"},
+        )
+
+    # A Bookkeeper's sign-in with "Can run payroll" (#2010) reaches what a
+    # Bookkeeper token with the same box reaches, by the same rule, plus the
+    # direct deposit file and the weekly timesheets a person running payroll
+    # works with (_is_person_payroll_route). The credential and bank-account
+    # parts of an employee, onboarding and a delete stay a signed-in
+    # administrator's.
+    # may_run_payroll (app.routes._roles) reads the stamp, so pay is shown
+    # to this sign-in wherever it is hidden from one that cannot run payroll.
+    request.state.session_payroll = session_payroll
+    person_grant = session_payroll and _is_person_payroll_route(request.method, path)
     # A signed-in person's own preferences (#480: Enter moves between
     # fields, the decimal point; the dashboard's order) are theirs to set
     # whatever the role: they change nothing in the books, and the row is
     # the person's own (app.routes.preferences). Not a token's: a token has
     # no screen and no row of its own.
     own_preference = token_principal is None and path.startswith("/api/preferences/")
+    # Hide donor identity (#1969): donor and customer records and the
+    # donor-level reports are refused whatever the role or a grant allows;
+    # every other answer is numbered on its way out, below.
+    if hide_donors and _donor_privacy.refused(request.scope["path"]):
+        return _donor_privacy.refusal_response()
     # ...and a token may not write one: its row would be user_id NULL,
     # which on a password-only book is the operator's own preferences.
     if (
@@ -1840,9 +2018,12 @@ async def _require_session(request: Request, call_next):
         )
     # an invoice answer carries its payment link's token only for a reader
     # the link itself is open to (#822)
-    _pay_link_hidden.set(not _role_allows(role, "GET", _PAY_LINK_PROBE))
+    # ... nor for a reader donor identity is hidden from (#1969): the page
+    # behind the link is addressed to the donor by name
+    _pay_link_hidden.set(hide_donors or not _role_allows(role, "GET", _PAY_LINK_PROBE))
     if (
         not token_grant
+        and not person_grant
         and not own_preference
         and not _role_allows(role, request.method, path)
     ):
@@ -1898,6 +2079,11 @@ async def _require_session(request: Request, call_next):
             )
         request.session["last_activity"] = now
 
+    # The quiet meter (#1991): this request passed the gate, as a person or
+    # as a token. A server that updates itself overnight waits until there
+    # has been none for a while.
+    _quiet_meter.touch(request.method, path, token_principal is not None)
+
     # A person is signed in to this server's own company: the app's own run
     # of the schedules, which waits for one when the company has a password,
     # may go (2.31.1 gate W-70). A sign-in the app remembers counts as much
@@ -1915,6 +2101,15 @@ async def _require_session(request: Request, call_next):
             request.session.get("role"),
         )
 
+    if hide_donors:
+        # The reader is not shown who gave (#1969): no search by a name on
+        # the way in, and every name numbered on the way out. Off the event
+        # loop for the names themselves, which are read from the books.
+        _donor_privacy.begin(True)
+        await run_in_threadpool(_donor_privacy.prepare, request.scope)
+        await _donor_privacy.body_without_unseen(request)
+        response = await call_next(request)
+        return await _donor_privacy.numbered(response, request.scope["path"])
     return await call_next(request)
 
 
@@ -1940,6 +2135,18 @@ class ActingUserContextMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        # The quiet meter (#1991): every request that is someone's work is
+        # counted while it is in flight. One addition here, one subtraction
+        # when it is answered.
+        if not _quiet_meter.counts(scope.get("path") or ""):
+            return await self._serve(scope, receive, send)
+        _quiet_meter.enter()
+        try:
+            return await self._serve(scope, receive, send)
+        finally:
+            _quiet_meter.leave()
+
+    async def _serve(self, scope, receive, send):
         session = scope.get("session") or {}
         acting = None
         override = None
@@ -1960,6 +2167,10 @@ class ActingUserContextMiddleware:
         # The company this request works in (#358), here for the same reason
         # as the username: every Session the request opens binds to it.
         company = _request_company(scope, session)
+        if session.get("authenticated") is not True and (
+            company is not None or _names_a_company(scope)
+        ):
+            company = _company_on_a_firms_install(scope, company)
         if company is _UNSERVED:
             _acting_username.reset(token)
             _acting_source.reset(source_token)
@@ -1980,6 +2191,44 @@ class ActingUserContextMiddleware:
 
 # what _request_company answers for a company header the server cannot honor
 _UNSERVED = object()
+# set on the request when a token named a company a firm's install does not
+# serve (api_token_refusal reads it)
+_COMPANY_NOT_NAMED = "slowbooks.company_not_named"
+
+
+def _names_a_company(scope) -> bool:
+    wanted = _COMPANY_HEADER.lower().encode("latin-1")
+    return any(name == wanted for name, _value in scope.get("headers") or [])
+
+
+def _company_on_a_firms_install(scope, company):
+    """The company a request with no sign-in works in on an install with a
+    firm profile (#1961), where a caller who has not signed in is told
+    nothing of any company, its file's name included.
+
+    Such a caller never chooses a company: the company header, and a
+    company an earlier sign-in left in the cookie, are ignored, and every
+    answer comes from the company the server was started for (the sign-in
+    routes open none at all). An API token still names its company in the
+    header, since a token is looked up where it is asked for; but a header
+    that names no company this server serves is not refused with its own
+    answer (that would say which names exist): the request goes on as one
+    whose token matches nothing. Nothing changes on an install with no
+    firm profile."""
+    from app.routes import firm as _firm
+
+    if not _firm.on():
+        return company
+    bearer = any(
+        name == b"authorization" and value[:7].lower() == b"bearer "
+        for name, value in scope.get("headers") or []
+    )
+    if not bearer:
+        return None
+    if company is _UNSERVED:
+        scope[_COMPANY_NOT_NAMED] = True
+        return None
+    return company
 
 
 def _request_company(scope, session):
@@ -2091,6 +2340,11 @@ if FORCE_HTTPS:
 # Phase 9.7: Auth routes MUST be included (they're exempt from the session gate)
 app.include_router(auth_routes.router)
 app.include_router(oidc_routes.router)
+# the firm profile's sign-in (#1961): under /api/auth/, each route checks
+# the session itself and answers 404 on an install with no firm profile
+app.include_router(firm_routes.router)
+app.include_router(firm_companies_routes.router)
+app.include_router(firm_conversion_routes.router)
 
 # Original API routes
 app.include_router(dashboard.router)
@@ -2170,6 +2424,7 @@ app.include_router(company_file_routes.router)
 app.include_router(accountants_copy_routes.router)
 app.include_router(reclassify_routes.router)
 app.include_router(system_routes.router)
+app.include_router(office_serving_routes.router)
 app.include_router(support_routes.router)
 # Phase 6: Ambitious
 app.include_router(companies.router)
@@ -2408,6 +2663,15 @@ async def health_check():
     instance = os.environ.get("SLOWBOOKS_SERVER_INSTANCE")
     if instance:
         answer["instance"] = instance
+    # The copy the Server Edition install set up to serve the office says so
+    # (#1961): the desktop app on the same computer asks, to show "this
+    # computer serves the office" in place of its own copies of the books.
+    # The sidebar says Server Edition to anyone already.
+    if (
+        os.environ.get("SLOWBOOKS_SERVER_MODE") == "1"
+        and os.environ.get("SLOWBOOKS_OFFICE_HOST") == "1"
+    ):
+        answer["served"] = True
     return answer
 
 

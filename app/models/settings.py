@@ -352,7 +352,8 @@ DEFAULT_SETTINGS = {
     # active bank and credit card accounts). A bill payment sent through
     # the API without pay_from_account_id pays from it too. "" = none: the
     # Bill Payments picker opens on Select... and Paid From keeps its own
-    # starting account, as before; an API payment pays from Checking. One
+    # starting account, as before; an API payment pays from Checking (and
+    # is refused when Checking is inactive, #1906). One
     # since made inactive or deleted is skipped, and they fall back as with
     # none. A bill payment already saved keeps its own account.
     "default_pay_from_account_id": "",
@@ -519,6 +520,11 @@ DEFAULT_SETTINGS = {
     "auto_email_pause_reminders": "false",
     "auto_email_pause_statements": "false",
     "auto_email_pause_letters": "false",
+    # Emailed pay stubs (#1950): the same kind of pause, for the pay stub
+    # emails (Settings, Pay Stub Emails), and how many days before the pay
+    # date a scheduled send goes (0 is the pay date itself).
+    "auto_email_pause_pay_stubs": "false",
+    "pay_stub_email_days_before": "1",
     # Outbound email safe mode: when "true", every outgoing email (invoices,
     # statements, collection reminders, portal invites, test emails) is
     # redirected to email_safe_mode_redirect_to with CC/BCC stripped so

@@ -7,13 +7,21 @@ onboarding, and a self-service portal for employees. This document is the
 reference for where each piece lives and how the routes fit together; the
 state tables are in [state-withholding.md](state-withholding.md).
 
-**Who can use it.** Payroll and HR need an administrator signed in.
-Bookkeeper, accountant and read-only sign-ins, and every API token (a token
-is never an administrator since 2.29.0; older administrator tokens stopped
-working in 2.31.2), are refused on `/api/payroll`, `/api/benefits`,
+**Who can use it.** Payroll and HR need an administrator signed in, or a
+Bookkeeper whose sign-in an administrator ticked **Can run payroll** on
+(Settings → Users and security → Users; #2010). Other Bookkeeper sign-ins,
+accountant and read-only sign-ins, and every API token without the same box
+(a token is never an administrator since 2.29.0; older administrator tokens
+stopped working in 2.31.2), are refused on `/api/payroll`, `/api/benefits`,
 `/api/deductions`, `/api/onboarding`, `/api/tax-forms`,
 `/api/document-audits` and the employee portal-token, bank-account and YTD
-routes. Payroll forms stay on the calendar year whatever fiscal year the
+routes. With the box, a Bookkeeper runs pay, prints stubs and the tax forms,
+keeps benefits, garnishments and union payroll, and adds and edits employees
+with their pay. An administrator is still needed for an employee's bank
+accounts, documents, E-Verify and portal sign-in, the full Social Security
+number, the direct deposit file, onboarding and the review of weekly
+timesheets; what the box reaches is listed in
+[server-edition.md](server-edition.md#can-run-payroll-on-a-bookkeepers-sign-in). Payroll forms stay on the calendar year whatever fiscal year the
 company reports on.
 
 ---
@@ -131,11 +139,11 @@ entries, approve them, and tick **Use approved time entries** on the pay run.
 | `GET /api/onboarding/{emp_id}/new-hire-report/pdf` | Downloadable PDF |
 | `GET /api/time-entries` | List, filterable by employee/date range |
 | `POST /api/time-entries` | Create a time entry |
-| `PUT /api/time-entries/{entry_id}` | Edit (not `status`, and blocked once paid or costed to a job) |
+| `PUT /api/time-entries/{entry_id}` | Edit (not `status`, and blocked once paid or costed to a job). An approved entry takes no change (409) until it is rejected; a field sent back as it stands is no change |
 | `DELETE /api/time-entries/{entry_id}` | Remove (blocked once paid or costed to a job) |
-| `POST /api/time-entries/{entry_id}/submit` | Move draft → submitted |
+| `POST /api/time-entries/{entry_id}/submit` | Move draft or rejected → submitted (a repeat is a 200). Refused on an approved entry (409: reject it first) and on one that is on a pay run or costed to a job (400) |
 | `POST /api/time-entries/{entry_id}/approve` | Manager workflow; approver is the signed-in user (body `approved_by` ignored) |
-| `POST /api/time-entries/{entry_id}/reject` | Manager workflow |
+| `POST /api/time-entries/{entry_id}/reject` | Manager workflow; clears the approver, and voids the job cost of an entry posted to its job. Refused (400) on an entry that is on a pay run: void or discard the run first |
 | `POST /api/time-entries/{entry_id}/post-to-job`, `POST /api/time-entries/post-to-job` | Post an approved entry (or several) to its job as labor cost, one job cost entry each |
 | `POST /api/time-entries/classify` | Run the overtime engine (FLSA plus state rules) over raw daily hours |
 | `GET /api/time-entries/summary?period_start=&period_end=` | Approved unpaid hours per employee for a pay period |
@@ -209,9 +217,11 @@ the header and a tamper-evident audit hash in the footer. The SPA's
 |---------------|---------|
 | `POST /api/payroll/forms/w2/{emp_id}?year=YYYY` | W-2 boxes 1-6, boxes 15-17 per state (`states`) + employee/employer identifiers (JSON) |
 | `GET, POST /api/payroll/forms/w2/{emp_id}/pdf?year=YYYY` | W-2 PDF + `document_audits` row |
+| `GET /api/tax-forms/w2-box12?year=YYYY` | The W-2 box 12 amounts entered by hand for the year (#1924; code TT, qualified overtime, from 2026): `employees`, each with overtime hours on the year's processed paychecks or an amount entered (`overtime_hours`, `amounts` by code), and `notes`, a sentence for each with overtime hours and no TT amount |
+| `PUT /api/tax-forms/w2/{employee_id}/box12` | Enter, change or take away one: `{"year": 2026, "code": "TT", "amount": "139.13"}`. `amount` 0 says none of the overtime qualifies; null takes the entry away. 422 in a sentence for another code, a year before 2026 or an amount below zero |
 | `POST /api/payroll/forms/w3/{year}` | W-3 aggregate across all active employees (JSON) |
 | `GET, POST /api/payroll/forms/w3/{year}/pdf` | W-3 PDF |
-| `POST /api/payroll/forms/940/{year}` | Form 940 FUTA — first $7,000 per employee at 0.6% (6.0% less the full state credit). `total_payments` (line 3) is every payment, with what the company paid into employees' benefits (the employer side of every benefit code and union fund); `exempt_payments` is what FUTA does not tax, those amounts and the pay over $7,000 (the form's lines 4 and 5 together). `line_4_exempt_payments`, `line_5_over_wage_base` and `line_6_subtotal` are lines 4, 5 and 6 apart, and `line_4_boxes` lists the boxes to check, each with its amount and the payments it is for (see [Form 940, boxes 4a to 4e](#form-940-boxes-4a-to-4e)). `opening_payments_undivided` is the part of line 5 from opening balances already at the wage base. When the company's state is a credit-reduction state for the year (Schedule A: California 1.2% and the U.S. Virgin Islands 4.5% for 2025; for 2026 California 1.5% and the Virgin Islands nothing, having repaid its advances before November 10, 2026, per the Department of Labor's final determination, #809), the form adds line 11 and line 12 for it (2.31.3); every employee's wages are treated as paid in the company's state. Each later year's row is added when the Department of Labor posts its final list in November (JSON); `credit_reduction` (line 11), `credit_reduction_state` and `credit_reduction_rate` are the same as `GET /api/tax-forms/940`'s, and read `0.00`, null and `0` for a state with no reduction that year (#810) |
+| `POST /api/payroll/forms/940/{year}` | Form 940 FUTA — first $7,000 per employee at 0.6% (6.0% less the full state credit). `total_payments` (line 3) is every payment, with what the company paid into employees' benefits (the employer side of every benefit code and union fund); `exempt_payments` is what FUTA does not tax, those amounts and the pay over $7,000 (the form's lines 4 and 5 together). `line_4_exempt_payments`, `line_5_over_wage_base` and `line_6_subtotal` are lines 4, 5 and 6 apart, and `line_4_boxes` lists the boxes to check, each with its amount and the payments it is for (see [Form 940, boxes 4a to 4e](#form-940-boxes-4a-to-4e)). `opening_payments_undivided` is the part of line 5 from opening balances already at the wage base. `box_2` is line 8, which is line 7 (`box_1`) times 0.006, rounded once (#1925); `futa_tax_accrued` is what the year's paychecks and opening balances accrued, each paycheck's tax rounded to the cent, which is the sum FUTA payable has and can be a few cents from line 8. When the company's state is a credit-reduction state for the year (Schedule A: California 1.2% and the U.S. Virgin Islands 4.5% for 2025; for 2026 California 1.5% and the Virgin Islands nothing, having repaid its advances before November 10, 2026, per the Department of Labor's final determination, #809), the form adds line 11 and line 12 for it (2.31.3); every employee's wages are treated as paid in the company's state. Each later year's row is added when the Department of Labor posts its final list in November (JSON); `credit_reduction` (line 11), `credit_reduction_state` and `credit_reduction_rate` are the same as `GET /api/tax-forms/940`'s, and read `0.00`, null and `0` for a state with no reduction that year (#810) |
 | `GET, POST /api/payroll/forms/940/{year}/pdf` | Form 940 PDF |
 | `POST /api/payroll/forms/941/{year}/{quarter}` | Quarterly Form 941 figures: lines 1-3, 5a-5e, 6, 7 and 12 (JSON); a quarter other than 1 to 4 is a 422, "Quarter must be 1, 2, 3 or 4.", as a year outside 1900 to 9999 is (#810; it was a 400), here and on `/api/tax-forms` (941, SUI, liability). Deposits and balance due (lines 11-13), Schedule B and Form 941-X are not produced |
 | `GET /api/tax-forms/941?year=&quarter=` | The same figures under the 941 PDF's own names, and `company`: the employer's `name`, `address`, `city`, `state`, `zip` and `ein`, as the PDF prints them (#1753) |
@@ -227,6 +237,23 @@ the header and a tamper-evident audit hash in the footer. The SPA's
   response
 
 ---
+
+### W-2 box 12 code TT
+
+Code TT (#1924) is the year's qualified overtime, an amount
+entered for an employee and a year (`w2_box12_amounts`,
+`app/models/w2_box12.py`; `set_entered` in `app/services/w2_box12.py`),
+not a total of benefit lines: only the premium part of the overtime the
+Fair Labor Standards Act requires counts, and a pay stub's hours cannot
+say which part that is. `box12()` adds it to the benefit codes' totals,
+so it sorts with them (one-letter codes first, TT last) and a fifth item
+goes on an additional W-2 like any other. It is reported only: boxes 1, 3
+and 5 do not move, it marks nothing in box 13, and the W-3 has no total
+for it (W-3 box 12a is the deferral codes alone). A row at zero means
+none to report; no row means nobody has entered one, and
+`box12_overtime_notes` then names the employee when the year's processed
+stubs have overtime or double-time hours. Nothing is entered for a year
+before 2026. No electronic W-2 (EFW2) file is written by SlowBooks Pro.
 
 ### Form 940, boxes 4a to 4e
 
@@ -383,6 +410,100 @@ rest of payroll.
 
 ---
 
+## Emailing pay stubs (#1950)
+
+A processed pay run has an **Email stubs** button. It emails each employee
+their own pay stub, the same PDF the **Stub PDF** button makes, locked with
+a password, to the email address on the employee's record, through the
+company's outgoing email (Settings → Email). The always-Cc and always-Bcc
+addresses are not copied on these emails: a pay stub goes to the employee
+only.
+
+**The password.** Unless the employee's record says otherwise, it is the
+first four letters of the employee's last name, in lower case, followed by
+the last four digits of their Social Security number.
+
+- Only the letters of the last name count: spaces, hyphens, apostrophes,
+  periods and digits are skipped. "O'Brien" gives `obri`, "St. John" gives
+  `stjo`, "de la Cruz" gives `dela`.
+- A last name with fewer than four letters uses the letters it has: "Li"
+  gives `li`, so the password is six characters.
+- A letter with an accent is typed without it: "Núñez" gives `nune`,
+  "Müller" gives `mull`. A few letters that have no accent to drop are
+  written out: ø is `o`, ł is `l`, đ and ð are `d`, ı is `i`, ß is `ss`,
+  æ is `ae`, œ is `oe`, þ is `th`.
+- A last name written in another alphabet (Cyrillic, Greek, Chinese and so
+  on), or with no letters at all, has no password under the rule. That
+  employee is left out with a sentence saying so, until a password is set
+  on their record.
+
+An employee can instead have **a password set for them**: on the employee's
+record, *Emailed pay stub password* → *A password set here*, 8 to 64
+letters, digits and symbols. It is stored encrypted, is never shown again
+(the record says only that one is on file), and is the administrator's to
+give to the employee. The dialog says, for every employee, which of the two
+applies before anything is sent.
+
+The password keeps a pay stub that was sent to the wrong address, or
+forwarded, from being opened by the wrong person. A short password built
+from a name and four digits can be guessed by someone determined who knows
+the employee, so a company that wants more sets each employee a password of
+their own. The file is locked with AES-256.
+
+**The email** says that a pay stub is attached and how the password is
+formed, in general words, never the password. Its words are the
+`pay_stub_email` template under Settings → Email → Email Templates. That template
+is given the employee's name, the pay date, the pay period, the sentence
+about the password (`{{ password_hint }}`) and the company's name; it is
+given no amount, rate, Social Security digit or password, so no edit can
+put one in an email.
+
+**Send now** sends to everyone who can be sent to. The list then says who
+was sent, who failed and why, and who was left out: no email address on the
+record, no Social Security number on file (the rule needs its last four),
+a last name the rule cannot use, or *A password set here* chosen with no
+password on file. Pressing Send now again sends only to those who have not
+been sent this run's stub; nobody gets the same stub twice unless **Send
+again** is pressed beside their name. Each send is in the audit log
+(`EMAIL_STUBS` on the pay run: who sent it, and each employee with how it
+went) and each email is in the emails log. Neither holds a password or a
+digit of a Social Security number.
+
+**Schedule.** Instead of sending now, pick a day. The day offered is the
+day before the pay date; *Settings → Payroll and checks → Pay Stub Emails* changes how many days
+before (0 to 14), and the day can be changed for each run. SlowBooks Pro
+sends on that day while it is running. The desktop app sends nothing while
+it is closed: if it is closed on the day, the stubs go when it is next
+opened and someone has signed in, up to seven days late; after that the
+run says the scheduled send did not run, and Send now still works. A
+Server Edition or Docker install that is always running sends on the day.
+
+**Pause.** *Settings → Payroll and checks → Pay Stub Emails* can pause them: Send now says so,
+and a scheduled send waits until they are resumed.
+
+An accountant's copy of the company file carries no employee's pay stub
+password and no scheduled send.
+
+Only an administrator who is signed in can send or schedule pay stubs or
+set an employee's pay stub password. In this version no API token can, with
+or without the payroll grant, and so neither can an AI assistant or any
+other program connected through one.
+
+| Method + Path | Purpose |
+|---------------|---------|
+| `GET /api/payroll/{run_id}/stub-emails` | Who would be sent, which rule applies to each, who is left out and why, what has been sent, and the run's schedule |
+| `POST /api/payroll/{run_id}/stub-emails/send` | Send now. `again` with `stub_ids` sends a stub that was already sent |
+| `PUT /api/payroll/{run_id}/stub-emails/schedule` | Schedule the run; `send_on` blank is the default day |
+| `DELETE /api/payroll/{run_id}/stub-emails/schedule` | Cancel the scheduled send |
+| `GET /api/payroll/stub-emails` | The runs with a send waiting or not run, and those that left someone unsent |
+| `POST /api/payroll/stub-emails/run-due` | Send what has come due; the app's window asks once when an administrator opens it |
+
+An employee answers with `stub_password_mode` (`default` or `own`) and
+`has_stub_password`; `stub_password` is accepted on a save and never
+answered.
+
+---
+
 ## Voiding a pay run
 
 `POST /api/payroll/{run_id}/void` (the run's **Void** button) reverses the
@@ -528,7 +649,8 @@ Who reads it, each on purpose:
   `prior_system` on each line beside `due` (what is left to deposit), so the
   941 line equals line 12.
 - **940**: payments and FUTA tax for the year; FUTA wages fill the $7,000
-  first. The employer amounts of its benefits are on lines 3 and 4, but not
+  first. Its FUTA tax is in `futa_tax_accrued`, with the paychecks'; line 8
+  is line 7 times 0.006 (#1925). The employer amounts of its benefits are on lines 3 and 4, but not
   one taxable to the employee, which is in the opening's gross. Its gross
   less its FUTA wages is exempt pay (line 4) or pay over $7,000 (line 5).
   With FUTA wages under $7,000 nothing was over, so all of it is line 4. At
@@ -560,7 +682,11 @@ Who reads it, each on purpose:
   (`pretax_on_line_2`), and the sentence gives both figures; so is a 940
   generated without the employer's benefit payments (`employer_paid=False`).
   A 940 generated with lines 4 and 5 as one figure is compared that way
-  (`without_lines_4_to_6`), and the sentence gives the two.
+  (`without_lines_4_to_6`), and the sentence gives the two. Every 940
+  generated before line 8 was line 7 times 0.006 (#1925) is compared with
+  line 8 as what the paychecks accrued (`with_line_8_accrued`), on its own
+  and with each of the earlier shapes; the sentence gives both figures when
+  they differ, and says nothing new when they do not.
 - Not counted: benefit remittances, the pay-run list, NACHA and the payroll
   journal.
 

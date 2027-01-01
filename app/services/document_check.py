@@ -35,14 +35,18 @@ from app.services.payroll_documents import (
     employer_block_from,
 )
 from app.services.settings_service import get_all_settings
-from app.services.tax_forms.form_940 import compute_940, without_lines_4_to_6
+from app.services.tax_forms.form_940 import (
+    compute_940,
+    with_line_8_accrued,
+    without_lines_4_to_6,
+)
 from app.services.tax_forms.form_941 import (
     compute_941,
     without_line_1,
     without_months,
 )
 from app.services.tax_forms.w2_w3 import compute_w2, compute_w3
-from app.services.w2_box12 import without_box12
+from app.services.w2_box12 import ENTERED_CODES, without_box12, without_entered
 
 FORM_NAMES = {"w2": "W-2", "w3": "W-3", "940": "Form 940", "941": "Form 941"}
 
@@ -211,28 +215,57 @@ def _line_2_since(then: dict, now: dict) -> str:
     )
 
 
-def _lines_3_4_since(then: dict, now: dict) -> str:
+def _line_8_since(now: dict) -> str:
+    """What a 940 says now that line 8 is the form's own arithmetic (#1925).
+    Empty when the paychecks accrued the same amount, as the form then reads
+    as it did."""
+    then = now["futa_tax_accrued"]
+    if then == now["total_futa_tax"]:
+        return ""
+    said = (
+        "SlowBooks Pro figures line 8 differently now: line 7 times 0.006, "
+        f"rounded once, which is ${now['total_futa_tax']:,.2f}. It was generated "
+        "with the FUTA tax of each paycheck, each rounded to the cent, added "
+        f"up, which is ${then:,.2f}."
+    )
+    if "total_futa_tax_after_adjustments" in now:
+        line_12 = now["total_futa_tax_after_adjustments"]
+        said += (
+            f" Line 12 follows line 8: it is ${line_12:,.2f}, and was "
+            f"${then + now['credit_reduction']:,.2f}."
+        )
+    return said
+
+
+def _lines_3_4_since(then: dict, now: dict, line_8: str = "") -> str:
     """What a 940 says now that lines 3 and 4 have what the employer paid
-    into employees' benefits."""
+    into employees' benefits. `line_8` is what is said of line 8, if it
+    moved: the tax is then not said to be the same."""
     paid = now["total_payments"] - then["total_payments"]
+    same = (
+        "The taxable wages are the same."
+        if line_8
+        else "The taxable wages and the tax are the same."
+    )
     return (
         "Lines 3 and 4 now also have what the company paid into employees' "
         f"benefits, such as a 401(k) match: ${paid:,.2f} on each, which the form "
-        "was generated without. The taxable wages and the tax are the same."
+        f"was generated without. {same}"
     )
 
 
-def _lines_4_to_6_since(now: dict) -> str:
+def _lines_4_to_6_since(now: dict, line_8: str = "") -> str:
     """What a 940 says now that lines 4 and 5 are figured apart. Empty when
-    both are zero, as the form then reads as it did."""
+    both are zero, as the form then reads as it did. `line_8` is what is said
+    of line 8, if it moved: no tax is then said to be unchanged."""
     if not now["exempt_payments"]:
         return ""
+    no_tax = "" if line_8 else " No tax on the form changes."
     return (
         "The form now has lines 4, 5 and 6 apart and names the boxes to check on "
         "line 4. It was generated with lines 4 and 5 as one figure on line 4: "
         f"re-figured today, line 4 is ${now['line_4_exempt_payments']:,.2f} and "
-        f"line 5 is ${now['line_5_over_wage_base']:,.2f}. No tax on the form "
-        "changes."
+        f"line 5 is ${now['line_5_over_wage_base']:,.2f}.{no_tax}"
     )
 
 
@@ -261,23 +294,50 @@ def _generated_without(doc_type: str, form: str, figures: dict, before: dict) ->
             ),
         ]
     if doc_type == "940":
-        one_line = without_lines_4_to_6(figures)
-        lines = _lines_4_to_6_since(figures)
-        out = [(one_line, lines)]
+        # Every 940 generated before #1925 had line 8 as what the paychecks
+        # accrued: each earlier shape is tried with line 8 that way, and the
+        # sentence says so when the two differ on these books.
+        line_8 = _line_8_since(figures)
+        accrued = with_line_8_accrued(figures)
+        before = with_line_8_accrued(before)
+        one_line = without_lines_4_to_6(accrued)
+        lines = _lines_4_to_6_since(figures, line_8)
+        out = [(accrued, line_8), (one_line, f"{line_8} {lines}".strip())]
         if before != one_line:
-            out.append((before, f"{_lines_3_4_since(before, figures)} {lines}"))
+            lines_3_4 = _lines_3_4_since(before, figures, line_8)
+            out.append((before, f"{line_8} {lines_3_4} {lines}".strip()))
         return out
     no_box12 = without_box12(figures)
     if no_box12 is None:
         return []
-    return [
-        (
-            no_box12,
-            f"Re-figured today the {form} also has box 12 amounts, from the W-2 "
-            "box 12 codes on the benefit codes, which it was generated without. "
-            "If it was filed, check whether a corrected form is needed.",
-        )
+    out = []
+    # A W-2 generated before an amount was entered for it (#1924: box 12
+    # code TT) matches with that amount left out.
+    codes = [
+        ln["code"] for ln in figures.get("box12") or [] if ln["code"] in ENTERED_CODES
     ]
+    entered = ""
+    if codes:
+        entered = (
+            f"Re-figured today the {form} also has an amount in box 12 under "
+            f"code {' and '.join(codes)}, entered after it was generated. If it "
+            "was given to the employee or filed, check whether a corrected "
+            "form is needed."
+        )
+        out.append((without_entered(figures), entered))
+        if no_box12 == out[0][0]:
+            return out  # no other box 12 amount to leave out
+    benefits = (
+        f"Re-figured today the {form} also has box 12 amounts, from the W-2 "
+        "box 12 codes on the benefit codes, which it was generated without. "
+        "If it was filed, check whether a corrected form is needed."
+    )
+    if codes:
+        benefits += (
+            f" It also has an amount under code {' and '.join(codes)}, entered "
+            "after it was generated."
+        )
+    return out + [(no_box12, benefits)]
 
 
 def recheck(db: Session, audit: DocumentAudit) -> dict:
@@ -329,7 +389,8 @@ def recheck(db: Session, audit: DocumentAudit) -> dict:
     # 1 had its own count (#1752), matches the same way, with them left out.
     # So does one generated before line 2 followed box 1 of the W-2, and a
     # 940 generated before lines 3 and 4 had the employer's benefit payments,
-    # or before lines 4 and 5 were figured apart.
+    # or before lines 4 and 5 were figured apart, or before line 8 was line
+    # 7 times 0.006 (#1925).
     earlier = []
     if not matches:
         before = figures
@@ -354,6 +415,9 @@ def recheck(db: Session, audit: DocumentAudit) -> dict:
     legacy = None
     if not matches:
         legacy = figure(True)
+        if audit.doc_type == "940":
+            # before 2.29.0 line 8 was what the paychecks accrued (#1925)
+            legacy = with_line_8_accrued(legacy)
         if form_content_hash(company, legacy) == audit.content_hash:
             matches = figured_then = True
     # Not the figures but the employer block (#678): the same figures with
@@ -418,6 +482,14 @@ def recheck(db: Session, audit: DocumentAudit) -> dict:
             if earlier and audit.doc_type in ("w2", "w3")
             else ""
         )
+        if audit.doc_type == "w2" and any(
+            ln["code"] in ENTERED_CODES for ln in figures.get("box12") or []
+        ):
+            # an amount entered for the employee and the year (#1924)
+            letters = (
+                ", or a benefit code's W-2 box 12 code or the amount entered "
+                "for box 12 code TT,"
+            )
         if audit.doc_type == "940" and figures["line_4_boxes"]:
             letters = ", or a benefit code's name or settings,"
         out["message"] = (

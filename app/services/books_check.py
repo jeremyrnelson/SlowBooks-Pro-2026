@@ -998,12 +998,38 @@ def check_inventory(db: Session, as_of: date, today: date, t) -> Check:
             .order_by(Transaction.date, Transaction.id)
             .all()
         )
+        # A voided entry and its reversal cancel, so neither is a difference
+        # to explain (#1957). What reversals took out of each entry they
+        # name: an entry reversed more than once is still off, by the rest.
+        from app.services.voids import TRANSACTION_KEYED_VOIDS, voided_transaction_ids
+
+        voided = voided_transaction_ids(db, [txn.id for txn, _ in rows])
+        taken_back: dict[int, Decimal] = {}
+        for txn, net in rows:
+            if txn.source_type in TRANSACTION_KEYED_VOIDS and txn.source_id:
+                taken_back[txn.source_id] = taken_back.get(txn.source_id, ZERO) + _d(
+                    net
+                )
         for txn, net in rows:
             st = txn.source_type or ""
             base = st[: -len("_void")] if st.endswith("_void") else st
             if txn.id in moved_txns or (base, txn.source_id) in moved_sources:
                 continue
             if st.endswith("_void") or _q(_d(net)) == ZERO:
+                continue
+            if txn.id in voided:
+                left = _q(_d(net) + taken_back.get(txn.id, -_d(net)))
+                if left == ZERO:
+                    continue
+                out.append(
+                    _txn_doc(
+                        txn,
+                        left,
+                        "Voided more than once, so its reversing entries took "
+                        "out more than it posted. A journal entry for this "
+                        "amount puts the inventory account back.",
+                    )
+                )
                 continue
             out.append(
                 _txn_doc(
@@ -2528,14 +2554,38 @@ def _update_rows(db: Session, as_of: date, t) -> list[Check]:
                 "out of step, from the payments, credits, entries and stock "
                 "movements behind them. Nothing in the ledger changed; the list "
                 "says what each said before."
-                + (
-                    " An item's count is now what its stock movements come to. "
-                    "Before 2.27.0 a starting quantity typed on a new item was "
-                    "not recorded as one: where the shelf holds more than the "
-                    "item says, enter it with Adjust Quantity."
-                    if found["items"]
-                    else ""
-                ),
+                + "".join(f" {said}" for said in realign.about_items(found)),
+            )
+        )
+    recorded = found.get(realign.RECORDED, 0)
+    if recorded:
+        items = realign.starting_quantities(db, found, MAX_DOCUMENTS)
+        rows.append(
+            Check(
+                "update_starting_quantities",
+                f"Starting quantities recorded by the update to {version}",
+                "",
+                "",
+                None,
+                None,
+                ZERO,
+                True,
+                _words(t, realign.about_starting_quantities(found, ran.isoformat())),
+                [
+                    _doc_words(
+                        t,
+                        _doc(
+                            "item",
+                            i["id"],
+                            i["name"],
+                            None,
+                            f"A starting quantity of {i['quantity']} is recorded "
+                            "as a stock movement. Its count did not change.",
+                        ),
+                    )
+                    for i in items
+                ],
+                recorded - len(items),
             )
         )
     return rows

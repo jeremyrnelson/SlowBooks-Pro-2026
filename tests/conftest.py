@@ -680,6 +680,8 @@ def cash_reading_agrees(db_session):
     from tests import cash_rule
     from sqlalchemy import text
 
+    from app import cash_reading
+
     db_session.flush()
     db_session.expire_all()
     wanted, got = cash_rule.expected(db_session), cash_rule.defined(db_session)
@@ -694,7 +696,7 @@ def cash_reading_agrees(db_session):
         for entry, net in db_session.execute(
             text(
                 "SELECT transaction_id, ROUND(SUM(debit - credit), 2) "
-                "FROM sbp_cash_ledger GROUP BY transaction_id "
+                f"FROM {cash_reading.ledger(db_session)} GROUP BY transaction_id "
                 "HAVING ABS(SUM(debit - credit)) > 0.004"
             )
         )
@@ -777,6 +779,10 @@ def _wire_app(TestSession):
             from app.services.audit import begin_request_save
 
             begin_request_save(session)
+            # and whether its reader is given an employee's rate (2.34.1)
+            from app.services.labor_text import stamp_reader
+
+            stamp_reader(session, request)
         # Mirror production's attribution stamping so tests exercise the
         # session.info path (the mechanism that works on frozen Windows),
         # not just the contextvar fallback.
@@ -788,6 +794,11 @@ def _wire_app(TestSession):
             if isinstance(tp, dict) and tp.get("username"):
                 session.info["acting_username"] = tp["username"]
         try:
+            if request is not None:
+                # and one action on one record at a time (2.34.3)
+                from app.services.one_at_a_time import for_request
+
+                for_request(session, request)
             yield session
         finally:
             session.close()

@@ -57,6 +57,7 @@ from app.models.payroll import Employee
 from app.models.users import ROLE_ACCOUNTANT
 from app.routes._roles import current_role
 from app.models.transactions import Transaction, TransactionLine
+from app.services import imported_pay, labor_text
 from app.services.bank_register import (
     payees_for,
     references_for,
@@ -475,12 +476,18 @@ def _transactions(
         .where(TransactionLine.transaction_id == Transaction.id)
         .scalar_subquery()
     )
+    # A reader without payroll access is not given a job's labor by the
+    # name on it (2.34.1): the labor lines' text is left out of what the
+    # search reads, so the entry is found by its number and amount only.
+    its_words = [TransactionLine.description.ilike(pattern)]
+    if labor_text.withheld_from(db):
+        its_words += [
+            ~TransactionLine.description.like(f"%{mark}%")
+            for mark in labor_text.LABOR_MARKS
+        ]
     line_memo = (
         select(TransactionLine.id)
-        .where(
-            TransactionLine.transaction_id == Transaction.id,
-            TransactionLine.description.ilike(pattern),
-        )
+        .where(TransactionLine.transaction_id == Transaction.id, *its_words)
         .exists()
     )
     bp_check = select(BillPayment.id).where(BillPayment.check_number.ilike(pattern))
@@ -494,11 +501,22 @@ def _transactions(
         .exists()
     )
     kind = func.coalesce(Transaction.source_type, "")
+    its_header = Transaction.description.ilike(pattern)
+    if labor_text.withheld_from(db):
+        # ... nor a time-off entry by the employee named in its header
+        for mark in labor_text.LABOR_MARKS:
+            its_header = its_header & ~func.coalesce(Transaction.description, "").like(
+                f"%{mark}%"
+            )
+    its_text = its_header | Transaction.memo.ilike(pattern) | line_memo
+    if labor_text.withheld_from(db):
+        # ... nor an imported paycheck by the employee it names (#1934):
+        # found by its number and amount only
+        not_pay = ~imported_pay.is_pay_clause(Transaction)
+        its_text = its_text & not_pay
     direct = (
-        Transaction.description.ilike(pattern)
-        | Transaction.memo.ilike(pattern)
+        its_text
         | Transaction.reference.ilike(pattern)
-        | line_memo
         | ((kind == "bill_payment") & Transaction.source_id.in_(bp_check))
         | _is_amount(total, amount)
     )
@@ -509,6 +527,8 @@ def _transactions(
         | Transaction.vendor_id.in_(vendors_named)
         | line_customer
     )
+    if labor_text.withheld_from(db):
+        named = named & not_pay
     query = db.query(Transaction, total).filter(
         kind.notin_(_OWN_SECTION),
         *[~kind.endswith(end, autoescape=True) for end in _SIDE_POSTINGS],
@@ -548,10 +568,7 @@ def _transactions(
     line_words = {}
     for txn_id, words in (
         db.query(TransactionLine.transaction_id, TransactionLine.description)
-        .filter(
-            TransactionLine.transaction_id.in_(ids),
-            TransactionLine.description.ilike(pattern),
-        )
+        .filter(TransactionLine.transaction_id.in_(ids), *its_words)
         .order_by(TransactionLine.id)
         .all()
     ):
@@ -573,8 +590,8 @@ def _transactions(
             "source_type": t.source_type or "journal",
             "source_kind": t.source_kind,
             "reference": refs.get(t.id, ""),
-            "description": t.description or "",
-            "memo": _memo(t),
+            "description": imported_pay.for_reader(db, t, t.description or ""),
+            "memo": imported_pay.for_reader(db, t, _memo(t)),
             "payee": payees.get(t.id, ""),
             "total": float(tot or 0),
             "voided": t.id in voided,

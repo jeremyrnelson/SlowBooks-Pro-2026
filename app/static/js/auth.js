@@ -11,6 +11,9 @@
  *
  * The initial view is decided by /api/auth/status. Race-safe: a flurry of
  * 401s from parallel API calls can only ever paint one overlay.
+ *
+ * On an install with a firm profile (#1961) the status says so, and the
+ * overlay asks who you are first (renderFirm below).
  */
 (function () {
     "use strict";
@@ -1050,6 +1053,1020 @@
         form.querySelector("#auth-kept-key").focus();
     }
 
+    // ----- a firm's sign-in (#1961) ----------------------------------------
+    //
+    // On an install with a firm profile the sign-in asks who you are first:
+    // /api/auth/status names no company until someone has signed in, then
+    // only the companies that person can open. One of a company's own users
+    // (a client, say) signs in at that company's own address, which carries
+    // its sign-in code (?company=...), never from a list.
+
+    const FIRM_LOGIN_URL = "/api/auth/firm/login";
+    const FIRM_PASSWORD_URL = "/api/auth/firm/password";
+    const FIRM_COMPANY_LOGIN_URL = "/api/auth/firm/company-login";
+    const AUTH_LOGOUT_URL = "/api/auth/logout";
+    const FIRM_OFFER_URL = "/api/auth/firm/offer";
+    const FIRM_SETUP_URL = "/api/auth/firm/setup";
+    const FIRM_COMPANY_SETUP_URL = "/api/auth/firm/company-setup";
+    const SERVING_GUIDE_URL = "https://www.slowbookspro.com/docs/server-edition/";
+    const FIRM_RECOVER_URL = "/api/auth/firm/recover";
+    const FIRM_CODES_URL = "/api/auth/firm/recovery-codes";
+    const FIRM_CODES_SAVED_URL = "/api/auth/firm/recovery-codes/saved";
+    // at this many codes left, or fewer, a firm administrator is told
+    const RECOVERY_CODES_LOW = 3;
+
+    // What /api/auth/status said of the firm's sign-in, or null on an
+    // install with no firm profile (where none of this is ever drawn).
+    let firm = null;
+
+    function companyCode() {
+        const here = window.location;
+        const found = /[?&]company=([A-Za-z0-9_-]{8,100})(?:&|$)/.exec((here && here.search) || "");
+        return found ? found[1] : "";
+    }
+
+    function firmFormHTML(title, lead, inner) {
+        return (
+            '<form id="auth-form" ' +
+            'style="background:#fff;color:#111;padding:calc(32px / var(--ui-scale, 1)) 28px;border-radius:8px;' +
+            'min-width:340px;max-width:400px;width:100%;' +
+            'box-shadow:0 20px 60px rgba(0,0,0,0.4);">' +
+            '<h2 id="auth-title" style="margin:0 0 6px;font-size:20px;">' + title + "</h2>" +
+            '<p id="auth-lead" style="margin:0 0 20px;color:#555;font-size:13px;line-height:1.5;">' + lead + "</p>" +
+            inner +
+            '<div id="auth-error" role="alert" style="' + errorBoxStyle() + '"></div>' +
+            '<div id="auth-link-row" style="margin-top:16px;text-align:center;"></div>' +
+            "</form>"
+        );
+    }
+
+    function firmWhoHTML(button) {
+        return (
+            field("auth-username", "Username", { required: true, autocomplete: "username" }) +
+            '<div style="height:10px"></div>' +
+            field("auth-password", "Password", {
+                type: "password",
+                required: true,
+                autocomplete: "current-password",
+            }) +
+            '<div style="height:14px"></div>' +
+            '<button type="submit" id="auth-submit" style="' + primaryButtonStyle() + '">' + button + "</button>"
+        );
+    }
+
+    function firmSignInHTML() {
+        return firmFormHTML(
+            "Sign in to SlowBooks Pro",
+            "Enter your username and password to continue.",
+            firmWhoHTML("Sign in") +
+            '<div style="margin-top:12px;text-align:center;">' +
+            '<button type="button" id="auth-forgot" aria-expanded="false" aria-controls="auth-forgot-panel" style="' +
+            linkButtonStyle() + '">Forgot your password?</button></div>' +
+            '<div id="auth-forgot-panel" hidden style="' + noticeStyle() + 'margin-top:10px;">' +
+            "Ask a firm administrator to reset it under Firm Staff." +
+            // a firm administrator's own way back, wherever they are
+            " A firm administrator who has their recovery codes can set a new password with one: " +
+            '<button type="button" id="auth-firm-use-code" style="' + linkButtonStyle() +
+            '">Use a recovery code</button>.' +
+            // a firm administrator's own, at the computer that holds the
+            // books: the link is shown once the window's bridge is there
+            '<span id="auth-firm-reset-offer" hidden> A firm administrator who has forgotten theirs can set a new one here, ' +
+            "on the computer that holds the books: " +
+            '<button type="button" id="auth-firm-reset" style="' + linkButtonStyle() +
+            '">Set a new firm administrator password</button></span></div>' +
+            // a company's own users land here too: say where they sign in
+            '<div style="margin-top:8px;text-align:center;">' +
+            '<button type="button" id="auth-own-company" aria-expanded="false" aria-controls="auth-own-company-panel" style="' +
+            linkButtonStyle() + '">Not one of the firm\u2019s staff?</button></div>' +
+            '<div id="auth-own-company-panel" hidden style="' + noticeStyle() + 'margin-top:10px;">' +
+            "This sign-in is for the firm\u2019s staff. Your company has a sign-in address of its own: " +
+            "use the link you were given, or ask the firm for your company\u2019s address." +
+            (firm && firm.own_sign_in === true
+                ? ' On this computer: <button type="button" id="auth-own-here" style="' + linkButtonStyle() +
+                  '">Sign in to this company with its own sign-in</button>'
+                : "") +
+            "</div>"
+        );
+    }
+
+    function companySignInHTML() {
+        return firmFormHTML(
+            "Sign in to your books",
+            "Enter the username and password you were given for this company.",
+            firmWhoHTML("Sign in")
+        );
+    }
+
+    function firmPasswordHTML() {
+        return firmFormHTML(
+            "Set your password",
+            "The password you signed in with was for one use. Choose one of your own to continue.",
+            field("auth-new-password", "New password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+                placeholder: MIN_PASSWORD_LEN + "+ characters",
+            }) +
+            field("auth-new-password-confirm", "Confirm the new password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+            }) +
+            '<div style="height:14px"></div>' +
+            '<button type="submit" id="auth-submit" style="' + primaryButtonStyle() + '">Set the password</button>'
+        );
+    }
+
+    // A firm administrator who has forgotten their password: who they
+    // are, one of their ten recovery codes, and the new password.
+    function firmRecoverHTML() {
+        return firmFormHTML(
+            "Use a recovery code",
+            "For a firm administrator who has forgotten their password. Enter your username and one of your " +
+            "recovery codes, then a new password. Each code works one time. You are signed out everywhere else.",
+            field("auth-username", "Username", { required: true, autocomplete: "username" }) +
+            field("auth-recovery-code", "Recovery code", {
+                required: true,
+                autocomplete: "off",
+                placeholder: "XXXX-XXXX-XXXX-XXXX",
+            }) +
+            field("auth-new-password", "New password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+                placeholder: MIN_PASSWORD_LEN + "+ characters",
+            }) +
+            field("auth-new-password-confirm", "Confirm the new password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+            }) +
+            '<div style="height:14px"></div>' +
+            '<button type="submit" id="auth-submit" style="' + primaryButtonStyle() + '">Set the new password</button>'
+        );
+    }
+
+    // ----- a firm administrator's recovery codes (#1961) -------------------
+    //
+    // Ten codes, shown once: here after the administrator has chosen their
+    // own password, and in Firm Staff when they make a new set. The sheet
+    // is the same in both; it is not passed until the box is ticked.
+
+    const CODES_WORDS =
+        "<strong>These codes are shown this once.</strong> If you forget your password, one of them sets a new one: " +
+        "choose Forgot your password? on the sign-in page, then Use a recovery code. Each code works one time. " +
+        "Without them, and without another firm administrator, there is no way back in. " +
+        "Print them or copy them somewhere safe now, apart from your password.";
+
+    function recoveryCodesText(codes) {
+        return codes.join("\n");
+    }
+
+    function recoveryCodesSheetHTML(codes) {
+        const buttonStyle = "flex:1;padding:8px;border:1px solid #c6ccd4;border-radius:6px;background:#f4f6f8;color:#111;cursor:pointer;";
+        return (
+            '<div id="recovery-codes-sheet">' +
+            '<p id="recovery-codes-words" style="margin:0 0 10px;font-size:13px;line-height:1.5;">' + CODES_WORDS + "</p>" +
+            '<ol id="recovery-codes-list" aria-label="Your ten recovery codes" style="margin:0 0 12px;padding:10px 10px 10px 34px;' +
+            "border:1px solid #c6ccd4;border-radius:6px;font-family:monospace;font-size:15px;line-height:1.7;" +
+            'letter-spacing:0.04em;columns:2;user-select:text;">' +
+            codes.map(function (code) { return "<li>" + escapeText(code) + "</li>"; }).join("") +
+            "</ol>" +
+            '<div style="display:flex;gap:8px;margin-bottom:12px;">' +
+            '<button type="button" id="recovery-codes-copy" style="' + buttonStyle + '">Copy</button>' +
+            '<button type="button" id="recovery-codes-print" style="' + buttonStyle + '">Print</button>' +
+            "</div>" +
+            '<div id="recovery-codes-said" role="status" aria-live="polite" style="min-height:16px;font-size:12px;margin-bottom:8px;"></div>' +
+            '<label for="recovery-codes-saved" style="display:flex;gap:8px;align-items:center;margin:0 0 12px;font-size:13px;">' +
+            '<input type="checkbox" id="recovery-codes-saved"> I have saved these codes</label>' +
+            '<button type="button" id="recovery-codes-continue" disabled style="' + primaryButtonStyle() + 'opacity:0.5;">Continue</button>' +
+            "</div>"
+        );
+    }
+
+    const PRINT_SHEET_ID = "recovery-codes-print";
+    const PRINT_CLASS = "printing-recovery-codes";
+
+    function forgetPrintedCodes() {
+        const sheet = document.getElementById(PRINT_SHEET_ID);
+        if (sheet) sheet.remove();
+        const root = document.documentElement;
+        if (root && root.classList) root.classList.remove(PRINT_CLASS);
+    }
+
+    // The codes alone on the printed page (style.css hides the rest while
+    // the class is on). Nothing is sent anywhere: the browser's own print.
+    function printRecoveryCodes(codes, who) {
+        forgetPrintedCodes();
+        const sheet = document.createElement("div");
+        sheet.id = PRINT_SHEET_ID;
+        sheet.innerHTML =
+            "<h1>SlowBooks Pro recovery codes</h1>" +
+            "<p>" + (who ? "For " + escapeText(who) + ". " : "") +
+            "Each code sets a new password one time: on the sign-in page choose Forgot your password?, " +
+            "then Use a recovery code. Keep this sheet apart from your password.</p>" +
+            "<ol>" + codes.map(function (code) { return "<li>" + escapeText(code) + "</li>"; }).join("") + "</ol>";
+        document.body.appendChild(sheet);
+        const root = document.documentElement;
+        if (root && root.classList) root.classList.add(PRINT_CLASS);
+        if (typeof window.print !== "function") return false;
+        // the sheet holds the codes: it goes as soon as printing is over
+        if (typeof window.addEventListener === "function") {
+            window.addEventListener("afterprint", forgetPrintedCodes, { once: true });
+        }
+        window.print();
+        return true;
+    }
+
+    // `done` is called when the box is ticked and Continue pressed; a
+    // refusal it throws is shown and the button given back.
+    function wireRecoveryCodes(root, codes, who, done) {
+        const find = function (sel) { return root.querySelector(sel); };
+        const said = find("#recovery-codes-said");
+        const tick = find("#recovery-codes-saved");
+        const go = find("#recovery-codes-continue");
+        find("#recovery-codes-copy").addEventListener("click", async function () {
+            try {
+                await navigator.clipboard.writeText(recoveryCodesText(codes));
+                said.textContent = "Copied. Paste them somewhere safe now.";
+            } catch (e) {
+                said.textContent = "This page could not copy them. Select the codes and copy them, or print them.";
+            }
+        });
+        find("#recovery-codes-print").addEventListener("click", function () {
+            if (!printRecoveryCodes(codes, who)) {
+                said.textContent = "Printing is not available here. Copy the codes instead.";
+            }
+        });
+        tick.addEventListener("change", function () {
+            go.disabled = !tick.checked;
+            go.style.opacity = tick.checked ? "1" : "0.5";
+        });
+        go.addEventListener("click", async function () {
+            if (!tick.checked) {
+                said.textContent = "Tick the box when you have saved the codes.";
+                return;
+            }
+            go.disabled = true;
+            try {
+                await done();
+                forgetPrintedCodes();
+            } catch (err) {
+                said.textContent = err.message;
+                go.disabled = false;
+            }
+        });
+    }
+
+    // Shown to a firm administrator right after they have chosen their own
+    // password, before any company: the set is made as the page opens.
+    async function renderRecoveryCodes(onSuccess) {
+        removeOverlay();
+        const overlay = buildShell(firmFormHTML(
+            "Your recovery codes",
+            "A way back in if you forget your password.",
+            '<div id="auth-codes-box"></div>'
+        ));
+        document.body.appendChild(overlay);
+        paintStatusBar("login");
+        overlay.querySelector("#auth-form").addEventListener("submit", function (e) { e.preventDefault(); });
+        firmLinkRow(overlay, ['<button type="button" id="auth-firm-sign-out" style="' + linkButtonStyle() + '">Sign out</button>']);
+        wireFirmSignOut(overlay, onSuccess);
+        if (window.SlowBooksBoot) window.SlowBooksBoot.drawn();
+        let made;
+        try {
+            made = await postJSON(FIRM_CODES_URL, {});
+        } catch (err) {
+            if (err.status === 401) {
+                // the sign-in ended while this screen was coming up
+                removeOverlay();
+                promptAuth(onSuccess);
+                return;
+            }
+            overlay.querySelector("#auth-error").textContent = err.message;
+            return;
+        }
+        const codes = Array.isArray(made.codes) ? made.codes : [];
+        overlay.querySelector("#auth-codes-box").innerHTML = recoveryCodesSheetHTML(codes);
+        wireRecoveryCodes(overlay, codes, firm && (firm.display_name || firm.username), async function () {
+            const done = await postJSON(FIRM_CODES_SAVED_URL, {});
+            forgetPrintedCodes();
+            if (done && done.authenticated) {
+                firmDone(onSuccess);
+                return;
+            }
+            removeOverlay();
+            promptAuth(onSuccess);
+        });
+        const first = overlay.querySelector("#recovery-codes-copy");
+        if (first) first.focus();
+    }
+
+    // Changing a password of your own, from the sign-in screen: who you
+    // are and the password in use, then the new one.
+    function firmChangeHTML() {
+        return firmFormHTML(
+            "Change your password",
+            "Enter your username and the password you use now, then the new one. You are signed out everywhere else.",
+            field("auth-username", "Username", { required: true, autocomplete: "username" }) +
+            field("auth-password", "Current password", {
+                type: "password",
+                required: true,
+                autocomplete: "current-password",
+            }) +
+            field("auth-new-password", "New password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+                placeholder: MIN_PASSWORD_LEN + "+ characters",
+            }) +
+            field("auth-new-password-confirm", "Confirm the new password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+            }) +
+            '<div style="height:14px"></div>' +
+            '<button type="submit" id="auth-submit" style="' + primaryButtonStyle() + '">Change the password and sign in</button>'
+        );
+    }
+
+    // A firm administrator with few recovery codes left is told where a
+    // new set is made.
+    function codesLowText(left) {
+        if (typeof left !== "number" || left > RECOVERY_CODES_LOW) return "";
+        const have = left === 0 ? "You have no recovery codes left."
+            : left === 1 ? "You have 1 recovery code left."
+            : "You have " + left + " recovery codes left.";
+        return have + " Make a new set under Firm Staff: the old codes stop working and the new ten are shown once.";
+    }
+
+    function codesLowHTML() {
+        const text = firm && firm.admin === true ? codesLowText(firm.recovery_codes_left) : "";
+        return text
+            ? '<p id="auth-codes-low" role="status" style="' + noticeStyle() + 'margin:0 0 12px;">' + escapeText(text) + "</p>"
+            : "";
+    }
+
+    function firmCompaniesHTML() {
+        const list = Array.isArray(firm.companies) ? firm.companies : [];
+        const who = firm.display_name || firm.username || "";
+        if (!list.length) {
+            return firmFormHTML(
+                "No company yet",
+                (who ? "Signed in as " + escapeText(who) + ". " : "") +
+                "No company is open to you yet. Ask a firm administrator to add you to one.",
+                ""
+            );
+        }
+        const opts = list.map(function (c) {
+            const e = document.createElement("option");
+            e.value = c.file; e.textContent = c.name;
+            return e.outerHTML;
+        }).join("");
+        return firmFormHTML(
+            "Choose a company",
+            who ? "Signed in as " + escapeText(who) + "." : "Choose the company to open.",
+            codesLowHTML() +
+            '<label for="auth-company" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Company</label>' +
+            '<select id="auth-company" required style="' + inputStyle() + '">' + opts + "</select>" +
+            '<div style="height:14px"></div>' +
+            '<button type="submit" id="auth-submit" style="' + primaryButtonStyle() + '">Open</button>'
+        );
+    }
+
+    // A firm administrator's forgotten password, set in the app's own
+    // window (#1961): the launcher sends it with the window's secret, as it
+    // sends a company administrator's reset.
+    async function renderFirmReset(onSuccess) {
+        const api = await bridgeFor("reset_firm_admin_password");
+        let admins = [];
+        if (api && typeof api.reset_firm_admins === "function") {
+            try {
+                const out = await api.reset_firm_admins();
+                if (out && out.success && Array.isArray(out.admins)) admins = out.admins;
+            } catch (err) { /* the form still works for a lone administrator */ }
+        }
+        removeOverlay();
+        const who = admins.length > 1
+            ? '<label for="auth-reset-user" style="' + labelStyle() + '">Firm administrator</label>' +
+              '<select id="auth-reset-user" required style="' + inputStyle() + '">' +
+              admins.map(function (a) {
+                  const e = document.createElement("option");
+                  e.value = a; e.textContent = a;
+                  return e.outerHTML;
+              }).join("") + '</select><div style="height:10px"></div>'
+            : "";
+        const overlay = buildShell(firmFormHTML(
+            "Set a new firm administrator password",
+            "The firm administrator signs in with this password from now on, and is signed out everywhere else. " +
+            "The firm\u2019s activity log says it was set at this computer.",
+            who +
+            field("auth-new-password", "New password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+                placeholder: MIN_PASSWORD_LEN + "+ characters",
+            }) +
+            '<div style="height:10px"></div>' +
+            field("auth-new-password-confirm", "Confirm the new password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+            }) +
+            '<div style="height:14px"></div>' +
+            '<button type="submit" id="auth-submit" style="' + primaryButtonStyle() + '">Set the password and sign in</button>'
+        ));
+        document.body.appendChild(overlay);
+        paintStatusBar("login");
+        firmLinkRow(overlay, ['<button type="button" id="auth-firm-back" style="' + linkButtonStyle() + '">Back to sign in</button>']);
+        overlay.querySelector("#auth-firm-back").addEventListener("click", function () { renderFirm(onSuccess); });
+        const errBox = overlay.querySelector("#auth-error");
+        const btn = overlay.querySelector("#auth-submit");
+        const pw = overlay.querySelector("#auth-new-password");
+        const chosen = overlay.querySelector("#auth-reset-user");
+        (chosen || pw).focus();
+        overlay.querySelector("#auth-form").addEventListener("submit", async function (e) {
+            e.preventDefault();
+            errBox.textContent = "";
+            if (pw.value.length < MIN_PASSWORD_LEN) {
+                errBox.textContent = "Password must be at least " + MIN_PASSWORD_LEN + " characters.";
+                return;
+            }
+            if (pw.value !== overlay.querySelector("#auth-new-password-confirm").value) {
+                errBox.textContent = "Passwords do not match.";
+                return;
+            }
+            btn.disabled = true;
+            let result = null;
+            try {
+                if (api) result = await api.reset_firm_admin_password(chosen ? chosen.value : "", pw.value);
+            } catch (err) { result = null; }
+            if (!result || !result.success) {
+                errBox.textContent = (result && result.error) ||
+                    "A new firm administrator password can be set only in the SlowBooks Pro window, on the computer that holds the books.";
+                btn.disabled = false;
+                return;
+            }
+            try {
+                await postJSON(FIRM_LOGIN_URL, { username: result.username, password: pw.value });
+            } catch (err) { /* set, but not signed in: the sign-in says so below */ }
+            // from the start, signed in or at the sign-in with the new password
+            window.location.reload();
+        });
+    }
+
+    // ----- first run: one business, or many clients? (#1961) ---------------
+    //
+    // On a new install that can hold a firm profile, first-run setup asks
+    // two questions before anything else. One business, just me: the setup
+    // it always was. Many clients: the firm profile and its first person,
+    // then the first company. Several people: how serving is set up today.
+
+    async function firmOffered() {
+        try {
+            const res = await fetch(FIRM_OFFER_URL, { credentials: "same-origin" });
+            if (!res.ok) return false;
+            const offer = await res.json();
+            return !!offer && offer.offered === true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function choiceHTML(name, legend, choices) {
+        return (
+            '<fieldset style="border:0;padding:0;margin:14px 0 0;">' +
+            '<legend style="font-size:14px;font-weight:600;color:#111;padding:0;margin:0 0 6px;">' + legend + "</legend>" +
+            choices.map(function (c, i) {
+                return (
+                    '<label style="display:flex;gap:8px;align-items:flex-start;margin:6px 0 0;font-size:13px;color:#333;line-height:1.5;">' +
+                    '<input type="radio" name="' + name + '" id="' + name + "-" + c[0] + '" value="' + c[0] + '"' +
+                    (i === 0 ? " checked" : "") + ' style="margin-top:3px;">' +
+                    "<span>" + c[1] + "</span></label>"
+                );
+            }).join("") +
+            "</fieldset>"
+        );
+    }
+
+    function firstRunFormHTML(title, inner, button) {
+        return (
+            '<form id="auth-form" ' +
+            'style="background:#fff;color:#111;padding:28px 28px 24px;border-radius:8px;' +
+            'min-width:380px;max-width:440px;width:100%;' +
+            'box-sizing:border-box;max-height:100%;overflow-y:auto;display:flex;flex-direction:column;' +
+            'box-shadow:0 20px 60px rgba(0,0,0,0.4);">' +
+            '<div id="auth-setup-fields" style="flex:0 1 auto;min-height:120px;overflow-y:auto;margin:0 -28px;padding:0 28px;">' +
+            '<h2 id="auth-title" style="margin:0 0 8px;font-size:22px;">' + title + "</h2>" +
+            inner +
+            "</div>" +
+            '<button type="submit" id="auth-submit" style="flex:none;margin-top:18px;' + primaryButtonStyle() + '">' + button + "</button>" +
+            '<div id="auth-error" role="alert" style="' + errorBoxStyle() + '"></div>' +
+            '<div id="auth-link-row" style="margin-top:12px;text-align:center;"></div>' +
+            "</form>"
+        );
+    }
+
+    function firstRunQuestionsHTML() {
+        return firstRunFormHTML(
+            "Set up SlowBooks Pro 2026",
+            '<p style="margin:0;color:#555;font-size:13px;line-height:1.5;">Two questions first, so setup asks only what fits.</p>' +
+            choiceHTML("auth-clients", "One business, or many clients?", [
+                ["one", "One business: these are my own books."],
+                ["many", "Many clients: a bookkeeping or accounting firm that keeps a set of books for each."],
+            ]) +
+            choiceHTML("auth-people", "Just me on this computer, or several people?", [
+                ["me", "Just me on this computer."],
+                ["several", "Several people."],
+            ]) +
+            '<p id="auth-serving-note" hidden style="' + noticeStyle() + 'margin:12px 0 0;">' +
+            "Several people work in the same books when this computer serves them to the office network, " +
+            "and each of them signs in from a browser. " +
+            '<span id="auth-serving-how">' + SERVING_AFTER_SETUP + "</span> " +
+            '<a href="' + SERVING_GUIDE_URL + '" target="_blank" rel="noopener">The Server Edition guide</a> has the steps. ' +
+            "Nothing is served until you say so there.</p>",
+            "Continue"
+        );
+    }
+
+    // "Several people" (#1961): when setup is done, Serve this office from
+    // this computer is offered by its own screen (serve_office.js), which
+    // explains, asks, and where this install cannot do it says why with the
+    // guide. Here, before anyone has signed in, only the launcher can say
+    // what this computer can do; its refusal is shown as it is.
+    const SERVING_AFTER_SETUP =
+        "When setup is done, SlowBooks Pro shows how this office is served from this computer and asks before it does anything.";
+    const SERVE_AFTER_KEY = "slowbooks-serve-after-setup";
+
+    function wantServingAfterSetup(wanted) {
+        try {
+            if (wanted) sessionStorage.setItem(SERVE_AFTER_KEY, "1");
+            else sessionStorage.removeItem(SERVE_AFTER_KEY);
+        } catch (e) { /* the section under Settings is there either way */ }
+    }
+
+    // Once someone is signed in after a setup that answered "Several
+    // people": the screen of Serve this office from this computer, once.
+    function serveAfterSetup() {
+        let wanted = false;
+        try {
+            wanted = sessionStorage.getItem(SERVE_AFTER_KEY) === "1";
+            sessionStorage.removeItem(SERVE_AFTER_KEY);
+        } catch (e) { return; }
+        if (!wanted) return;
+        // after the app has drawn its first page, which closes any dialog
+        setTimeout(function () {
+            if (window.ServeOffice && typeof window.ServeOffice.start === "function") window.ServeOffice.start();
+        }, 1500);
+    }
+
+    // What the launcher says of this computer, for the note: its refusal
+    // (a Mac, Linux, a copy installed for one user), or nothing to add.
+    async function servingRefusalHere() {
+        const api = await bridgeFor("office_serving_state");
+        if (!api) return "";
+        try {
+            const here = await api.office_serving_state();
+            return (here && typeof here.refusal === "string" && here.refusal) || "";
+        } catch (e) {
+            return "";
+        }
+    }
+
+    function firmProfileHTML() {
+        return firstRunFormHTML(
+            "Your firm",
+            '<p style="margin:0;color:#555;font-size:13px;line-height:1.5;">' +
+            "The firm profile holds your staff and their sign-ins, once, for every client's books on this install. " +
+            "You are its first person and its administrator.</p>" +
+            '<p id="auth-firm-own-books" style="' + noticeStyle() + 'margin:12px 0 0;">' +
+            "Your firm's own books are just one more company: add them whenever you like, the same way as a client's.</p>" +
+            field("firm_name", "Firm name", { required: true }) +
+            field("firm_display_name", "Your name", { required: true, autocomplete: "name" }) +
+            field("firm_username", "Username", {
+                required: true,
+                autocomplete: "username",
+                placeholder: "3-50 letters, digits, . _ -",
+            }) +
+            field("auth-password", "Password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+                placeholder: MIN_PASSWORD_LEN + "+ characters",
+            }) +
+            field("auth-password-confirm", "Confirm password", {
+                type: "password",
+                required: true,
+                minlength: MIN_PASSWORD_LEN,
+                autocomplete: "new-password",
+            }),
+            "Create the firm profile"
+        );
+    }
+
+    function firstCompanyHTML() {
+        return firstRunFormHTML(
+            "The first company",
+            '<p style="margin:0;color:#555;font-size:13px;line-height:1.5;">' +
+            "A client's books, or the firm's own. Your staff are put in it with their roles; " +
+            "more companies are added under Companies, and the rest of this one's details under Settings.</p>" +
+            field("company_name", "Company name", {
+                required: true,
+                value: firm && firm.first_company_name ? firm.first_company_name : "",
+            }) +
+            field("company_email", "Company email", { type: "email" }) +
+            entityField() +
+            '<label style="display:flex;gap:8px;align-items:flex-start;margin:12px 0 0;font-size:13px;color:#333;line-height:1.5;">' +
+            '<input type="checkbox" id="use_account_numbers" checked style="margin-top:3px;">' +
+            '<span><strong>Use account numbers.</strong> Accounts read "6100 - Name" and list by number. ' +
+            'Untick it if the business does not number its accounts; you can change this under Settings.</span></label>',
+            "Set up & continue"
+        );
+    }
+
+    function firstRunShow(html) {
+        removeOverlay();
+        const overlay = buildShell(html);
+        document.body.appendChild(overlay);
+        paintStatusBar("setup");
+        if (window.SlowBooksBoot) window.SlowBooksBoot.drawn();
+        return overlay;
+    }
+
+    function renderFirstRunQuestions(onSuccess) {
+        const overlay = firstRunShow(firstRunQuestionsHTML());
+        const note = overlay.querySelector("#auth-serving-note");
+        const several = overlay.querySelector("#auth-people-several");
+        const me = overlay.querySelector("#auth-people-me");
+        const many = overlay.querySelector("#auth-clients-many");
+        const how = overlay.querySelector("#auth-serving-how");
+        let refusal = "";
+        const sync = function () { note.hidden = !several.checked; };
+        several.addEventListener("change", sync);
+        me.addEventListener("change", sync);
+        servingRefusalHere().then(function (said) {
+            // this computer cannot serve the office: said now, in the
+            // launcher's own words, and nothing is offered after setup
+            refusal = said;
+            if (said && how.isConnected) how.textContent = said;
+        });
+        overlay.querySelector("#auth-clients-one").focus();
+        overlay.querySelector("#auth-form").addEventListener("submit", function (e) {
+            e.preventDefault();
+            wantServingAfterSetup(several.checked && !refusal);
+            // where setup ends without loading the page again
+            const done = onSuccess ? function () { onSuccess(); serveAfterSetup(); } : onSuccess;
+            if (many.checked) renderFirmProfile(done);
+            // one business: the setup it always was
+            else renderView("setup", done);
+        });
+    }
+
+    function renderFirmProfile(onSuccess) {
+        const overlay = firstRunShow(firmProfileHTML());
+        const errBox = overlay.querySelector("#auth-error");
+        const btn = overlay.querySelector("#auth-submit");
+        const pw = overlay.querySelector("#auth-password");
+        const pw2 = overlay.querySelector("#auth-password-confirm");
+        firmLinkRow(overlay, ['<button type="button" id="auth-firm-back" style="' + linkButtonStyle() + '">Back</button>']);
+        overlay.querySelector("#auth-firm-back").addEventListener("click", function () {
+            renderFirstRunQuestions(onSuccess);
+        });
+        overlay.querySelector("#firm_name").focus();
+        overlay.querySelector("#auth-form").addEventListener("submit", async function (e) {
+            e.preventDefault();
+            errBox.textContent = "";
+            if (pw.value.length < MIN_PASSWORD_LEN) {
+                errBox.textContent = "Password must be at least " + MIN_PASSWORD_LEN + " characters.";
+                return;
+            }
+            if (pw.value !== pw2.value) {
+                errBox.textContent = "Passwords do not match.";
+                return;
+            }
+            btn.disabled = true;
+            btn.textContent = "...";
+            try {
+                await postJSON(FIRM_SETUP_URL, {
+                    firm_name: overlay.querySelector("#firm_name").value.trim(),
+                    display_name: overlay.querySelector("#firm_display_name").value.trim(),
+                    username: overlay.querySelector("#firm_username").value.trim(),
+                    password: pw.value,
+                });
+                // the firm profile is made and this person signed in: the
+                // status now asks for the first company
+                removeOverlay();
+                promptAuth(onSuccess);
+            } catch (err) {
+                errBox.textContent = err.message;
+                btn.disabled = false;
+                btn.textContent = "Create the firm profile";
+            }
+        });
+    }
+
+    function renderFirstCompany(onSuccess) {
+        const overlay = firstRunShow(firstCompanyHTML());
+        const errBox = overlay.querySelector("#auth-error");
+        const btn = overlay.querySelector("#auth-submit");
+        firmLinkRow(overlay, ['<button type="button" id="auth-firm-sign-out" style="' + linkButtonStyle() + '">Sign out</button>']);
+        wireFirmSignOut(overlay, onSuccess);
+        overlay.querySelector("#company_name").focus();
+        overlay.querySelector("#auth-form").addEventListener("submit", async function (e) {
+            e.preventDefault();
+            errBox.textContent = "";
+            const body = { company_name: overlay.querySelector("#company_name").value.trim() };
+            const email = overlay.querySelector("#company_email").value.trim();
+            if (email) body.company_email = email;
+            Object.assign(body, entityPayload(overlay.querySelector("#entity_choice").value));
+            body.use_account_numbers = overlay.querySelector("#use_account_numbers").checked ? "true" : "false";
+            btn.disabled = true;
+            btn.textContent = "...";
+            try {
+                await postJSON(FIRM_COMPANY_SETUP_URL, body);
+                firmDone(onSuccess);
+            } catch (err) {
+                errBox.textContent = err.message;
+                btn.disabled = false;
+                btn.textContent = "Set up & continue";
+            }
+        });
+    }
+
+    function firmDone(onSuccess) {
+        removeOverlay();
+        // a company's books, from their Home page
+        if (onSuccess) onSuccess();
+        else window.location.reload();
+    }
+
+    function firmLinkRow(overlay, links) {
+        const linkRow = overlay.querySelector("#auth-link-row");
+        if (!linkRow) return;
+        linkRow.innerHTML = links.join("<br>");
+    }
+
+    function wireFirmSignOut(overlay, onSuccess) {
+        const out = overlay.querySelector("#auth-firm-sign-out");
+        if (!out) return;
+        out.addEventListener("click", async function () {
+            try { await postJSON(AUTH_LOGOUT_URL, {}); } catch (err) { /* signed out either way below */ }
+            removeOverlay();
+            promptAuth(onSuccess);
+        });
+    }
+
+    // The three screens of a firm's sign-in, and the one a company's own
+    // users get at that company's address.
+    function renderFirm(onSuccess, asked) {
+        if (firm.signed_in === true && !firm.must_change_password && firm.recovery_codes_owed === true) {
+            // a firm administrator who has just chosen their own password:
+            // their recovery codes, before the first company or any other
+            renderRecoveryCodes(onSuccess);
+            return;
+        }
+        if (firm.signed_in === true && !firm.must_change_password && firm.first_company === true) {
+            // a new firm profile whose first company is still to be set up
+            renderFirstCompany(onSuccess);
+            return;
+        }
+        removeOverlay();
+        const code = companyCode();
+        const signedIn = firm.signed_in === true;
+        let view = "who";
+        if (signedIn) view = firm.must_change_password ? "password" : "companies";
+        // "own": the desktop window's one company, which needs no code
+        else if (code || asked === "own") view = "company";
+        else if (asked === "change") view = "change";
+        else if (asked === "recover") view = "recover";
+        const html = view === "who" ? firmSignInHTML()
+            : view === "recover" ? firmRecoverHTML()
+            : view === "company" ? companySignInHTML()
+            : view === "password" ? firmPasswordHTML()
+            : view === "change" ? firmChangeHTML()
+            : firmCompaniesHTML();
+        const overlay = buildShell(html);
+        document.body.appendChild(overlay);
+        paintStatusBar("login");
+        const form = overlay.querySelector("#auth-form");
+        const errBox = overlay.querySelector("#auth-error");
+        const btn = overlay.querySelector("#auth-submit");
+        const label = btn ? btn.textContent : "";
+        const signOut = '<button type="button" id="auth-firm-sign-out" style="' + linkButtonStyle() + '">Sign out</button>';
+        if (view === "who") {
+            firmLinkRow(overlay, [
+                '<button type="button" id="auth-firm-change" style="' + linkButtonStyle() + '">Change your password</button>',
+            ].concat(offersPicker() ? [switchCompanyHTML().replace(/^<br>/, "")] : []));
+            wireSwitchCompany(overlay);
+            overlay.querySelector("#auth-firm-change").addEventListener("click", function () {
+                renderFirm(onSuccess, "change");
+            });
+            const forgotLink = overlay.querySelector("#auth-forgot");
+            const panel = overlay.querySelector("#auth-forgot-panel");
+            forgotLink.addEventListener("click", function () {
+                panel.hidden = !panel.hidden;
+                forgotLink.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+            });
+            overlay.querySelector("#auth-firm-use-code").addEventListener("click", function () {
+                renderFirm(onSuccess, "recover");
+            });
+            if (asked === "recovered") {
+                // back from Use a recovery code, which worked
+                overlay.querySelector("#auth-lead").textContent =
+                    "Your password is changed, and that recovery code is used up. Sign in with the new password.";
+            }
+            // offered only where the launcher can send it: the app's window
+            bridgeFor("reset_firm_admin_password").then(function (api) {
+                const offer = overlay.querySelector("#auth-firm-reset-offer");
+                if (!api || !offer || !offer.isConnected) return;
+                offer.hidden = false;
+                overlay.querySelector("#auth-firm-reset").addEventListener("click", function () {
+                    renderFirmReset(onSuccess);
+                });
+            });
+            const ownLink = overlay.querySelector("#auth-own-company");
+            const ownPanel = overlay.querySelector("#auth-own-company-panel");
+            ownLink.addEventListener("click", function () {
+                ownPanel.hidden = !ownPanel.hidden;
+                ownLink.setAttribute("aria-expanded", ownPanel.hidden ? "false" : "true");
+            });
+            const ownHere = overlay.querySelector("#auth-own-here");
+            if (ownHere) ownHere.addEventListener("click", function () { renderFirm(onSuccess, "own"); });
+        } else if (view === "change") {
+            firmLinkRow(overlay, ['<button type="button" id="auth-firm-back" style="' + linkButtonStyle() + '">Back to sign in</button>']);
+            overlay.querySelector("#auth-firm-back").addEventListener("click", function () {
+                // from the start: a change that got as far as the sign-in
+                // has signed this browser in
+                window.location.reload();
+            });
+        } else if (view === "recover") {
+            firmLinkRow(overlay, ['<button type="button" id="auth-firm-back" style="' + linkButtonStyle() + '">Back to sign in</button>']);
+            overlay.querySelector("#auth-firm-back").addEventListener("click", function () { renderFirm(onSuccess); });
+        } else if (view === "company") {
+            firmLinkRow(overlay, ['<a id="auth-firm-staff" href="/" style="' + linkButtonStyle() + '">Firm staff sign in here</a>']);
+        } else {
+            // a firm administrator reaches Firm Staff and the firm's
+            // companies from here, with no company open
+            const firmPage = view === "companies" && firm.admin === true && window.FirmPage;
+            firmLinkRow(overlay, (firmPage
+                ? ['<button type="button" id="auth-firm-page" style="' + linkButtonStyle() + '">Firm staff and companies</button>']
+                : []).concat([signOut]));
+            wireFirmSignOut(overlay, onSuccess);
+            if (firmPage) {
+                const openFirmPage = function () {
+                    removeOverlay();
+                    window.FirmPage.open({ onClose: function () { promptAuth(onSuccess); } });
+                };
+                overlay.querySelector("#auth-firm-page").addEventListener("click", openFirmPage);
+                // straight there after a firm profile was just set up
+                if (window.FirmPage.wantedAfterReload()) { openFirmPage(); return; }
+            }
+        }
+        const first = overlay.querySelector("#auth-username, #auth-new-password, #auth-company, #auth-firm-sign-out");
+        if (first) first.focus();
+
+        form.addEventListener("submit", async function (e) {
+            e.preventDefault();
+            if (!btn) return;
+            errBox.textContent = "";
+            let url = FIRM_LOGIN_URL;
+            let body;
+            if (view === "who" || view === "company") {
+                body = {
+                    username: overlay.querySelector("#auth-username").value.trim(),
+                    password: overlay.querySelector("#auth-password").value,
+                };
+                if (view === "company") {
+                    url = FIRM_COMPANY_LOGIN_URL;
+                    if (code) body.link = code;
+                }
+            } else if (view === "password" || view === "change" || view === "recover") {
+                const pw = overlay.querySelector("#auth-new-password").value;
+                if (pw.length < MIN_PASSWORD_LEN) {
+                    errBox.textContent = "Password must be at least " + MIN_PASSWORD_LEN + " characters.";
+                    return;
+                }
+                if (pw !== overlay.querySelector("#auth-new-password-confirm").value) {
+                    errBox.textContent = "Passwords do not match.";
+                    return;
+                }
+                url = FIRM_PASSWORD_URL;
+                body = { new_password: pw };
+                if (view === "change") body.current_password = overlay.querySelector("#auth-password").value;
+                if (view === "recover") {
+                    url = FIRM_RECOVER_URL;
+                    body = {
+                        username: overlay.querySelector("#auth-username").value.trim(),
+                        code: overlay.querySelector("#auth-recovery-code").value.trim(),
+                        new_password: pw,
+                    };
+                }
+            } else {
+                url = AUTH_COMPANY_URL;
+                body = { file: overlay.querySelector("#auth-company").value };
+            }
+            btn.disabled = true;
+            btn.textContent = "...";
+            try {
+                if (view === "change") {
+                    // who you are first, with the password in use; the
+                    // change itself is then that signed-in person's
+                    await postJSON(FIRM_LOGIN_URL, {
+                        username: overlay.querySelector("#auth-username").value.trim(),
+                        password: body.current_password,
+                    });
+                }
+                const done = await postJSON(url, body);
+                if (view === "recover") {
+                    // the new password is set: it is typed at the sign-in
+                    renderFirm(onSuccess, "recovered");
+                    return;
+                }
+                if (done && done.authenticated) {
+                    if (view === "companies") window.location.hash = "#/";
+                    firmDone(onSuccess);
+                    return;
+                }
+                // signed in, and not in a company yet: the next screen is
+                // whatever the status says now
+                removeOverlay();
+                promptAuth(onSuccess);
+            } catch (err) {
+                if (err.status === 401 && (view === "password" || view === "companies")) {
+                    // the sign-in ended while this screen was up
+                    removeOverlay();
+                    promptAuth(onSuccess);
+                    return;
+                }
+                errBox.textContent = err.message;
+                btn.disabled = false;
+                btn.textContent = label;
+            }
+        });
+        if (window.SlowBooksBoot) window.SlowBooksBoot.drawn();
+    }
+
+    // ----- a role this version does not know (#1935) ----------------------
+    // The server refuses such a sign-in everything but its status and Sign
+    // out, so the shell behind would be half drawn and every click a
+    // refusal. This box says why, in the server's own sentence, and offers
+    // the one thing that works.
+
+    function unknownRoleViewHTML(sentence) {
+        return (
+            '<div id="auth-form" role="alertdialog" aria-labelledby="auth-title" aria-describedby="auth-role-unknown" ' +
+            'style="background:#fff;color:#111;padding:calc(32px / var(--ui-scale, 1)) 28px;border-radius:8px;' +
+            'min-width:340px;max-width:400px;width:100%;' +
+            'box-shadow:0 20px 60px rgba(0,0,0,0.4);">' +
+            '<h2 id="auth-title" style="margin:0 0 6px;font-size:20px;">This sign-in cannot open SlowBooks Pro</h2>' +
+            '<p id="auth-role-unknown" style="margin:0 0 20px;color:#555;font-size:13px;line-height:1.5;">' +
+            escapeText(sentence) +
+            "</p>" +
+            '<button type="button" id="auth-sign-out" style="' +
+            primaryButtonStyle() +
+            '">Sign out</button>' +
+            '<div id="auth-error" style="' +
+            errorBoxStyle() +
+            '"></div>' +
+            "</div>"
+        );
+    }
+
+    function renderUnknownRole(sentence) {
+        removeOverlay();
+        const overlay = buildShell(unknownRoleViewHTML(sentence));
+        document.body.appendChild(overlay);
+        const text = document.getElementById("status-text");
+        if (text) text.textContent = "Sign out to continue";
+        const button = overlay.querySelector("#auth-sign-out");
+        button.addEventListener("click", async function () {
+            button.disabled = true;
+            try {
+                await postJSON("/api/auth/logout", {});
+            } catch (e) {
+                // the cookie may have ended already: carry on, as the
+                // header's Sign out does
+            }
+            const shell = window.pywebview && window.pywebview.api;
+            if (shell && typeof shell.show_picker === "function") {
+                shell.show_picker();
+                return;
+            }
+            window.location.reload();
+        });
+        button.focus();
+        if (window.SlowBooksBoot) window.SlowBooksBoot.drawn();
+    }
+
     // ----- view orchestration ---------------------------------------------
 
     function removeOverlay() {
@@ -1128,7 +2145,34 @@
                     hasData: status.has_data === true,
                 };
                 const ssoSentence = takeSsoSentence();
-                if (status.authenticated) return false;
+                if (status.authenticated && typeof status.role_unknown === "string" && status.role_unknown) {
+                    // signed in, with a role this version does not know
+                    // (#1935): the sentence and Sign out, not the shell
+                    renderUnknownRole(status.role_unknown);
+                    return true;
+                }
+                if (status.authenticated) {
+                    // a setup that answered "Several people" just ended
+                    serveAfterSetup();
+                    return false;
+                }
+                firm = status.firm && typeof status.firm === "object" && status.firm.sign_in === true ? status.firm : null;
+                if (firm) {
+                    // an install with a firm profile (#1961): who you are
+                    // first, then the companies that person can open
+                    renderFirm(onSuccess);
+                    if (status.company_unavailable) {
+                        const box = document.querySelector("#" + OVERLAY_ID + " #auth-error");
+                        if (box) box.textContent = status.company_unavailable;
+                    }
+                    return true;
+                }
+                if (status.setup_needed && status.has_data !== true && (await firmOffered())) {
+                    // a new install that can hold a firm profile (#1961):
+                    // one business, or many clients?
+                    renderFirstRunQuestions(onSuccess);
+                    return true;
+                }
                 renderView(status.setup_needed ? "setup" : "login", onSuccess);
                 if (status.company_unavailable) {
                     // the session's company cannot be opened now (#358):
@@ -1164,6 +2208,14 @@
         },
         promptSetup: function () {
             renderView("setup");
+        },
+        // a firm administrator's recovery codes, as a sheet another page
+        // (Firm Staff, for a new set) shows in its own dialog
+        recoveryCodes: {
+            html: recoveryCodesSheetHTML,
+            wire: wireRecoveryCodes,
+            forget: forgetPrintedCodes,
+            lowText: codesLowText,
         },
     };
 

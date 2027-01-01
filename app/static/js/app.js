@@ -2,6 +2,7 @@
  * App shell — the left-panel Navigator (the icon sidebar everyone
  * remembers from QuickBooks) plus hash-based routing to each page.
  */
+
 const App = {
     routes: {
         '/':              { page: 'dashboard',       label: 'Dashboard',          render: () => DashboardPage.render() },
@@ -93,6 +94,8 @@ const App = {
         '/sales-tax':     { page: 'sales-tax',       label: 'Sales Tax',          render: () => SalesTaxPage.render() },
         // Phase 6: Ambitious
         '/companies':     { page: 'companies',       label: 'Companies',          render: () => CompaniesPage.render() },
+        // Many companies from one sheet (#1961)
+        '/companies/bulk': { page: 'companies',      label: 'New Companies from a Spreadsheet', render: () => CompanyBulkPage.render() },
         '/employees':     { page: 'employees',       label: 'Employees',          render: () => EmployeesPage.render() },
         '/payroll':       { page: 'payroll',         label: 'Payroll',            render: () => PayrollPage.render() },
         '/payroll/:id':   { page: 'payroll',         label: 'Pay Run',            document: true, render: (id) => App.withDocument(() => PayrollPage.render(), () => PayrollPage.view(id)) },
@@ -766,12 +769,58 @@ const App = {
     dialogClosed() {
         const under = App._dialogUnder;
         App._dialogUnder = null;
-        if (!under || (location.hash || '#/') === under) return;
+        const doc = location.hash || '#/';
+        if (!under || doc === under) return;
+        const back = App.closesBack(doc);
         // replaced, and the entry keeps its state: what it was pushed from
         // is still behind it, so the toolbar's Back follows (NEW-30)
         history.replaceState(history.state, '', under);
         App.addressShown();
         App.renderOpenTabs();
+        if (back) App._closeBack(doc, under);
+    },
+
+    // ---- Close on a document opened from a report (#1990) -------------------
+    // A report's line (a drill-down's entry, an aging row's customer) opens
+    // its document at the document's own address, over that kind's list,
+    // and Close left the person on the list (Journal Entries, say) with the
+    // report gone: only Back returned to it. Close on such a document is
+    // now the same step as Back: through history to the entry it was
+    // opened from, which opens the report again and puts the keyboard on
+    // the line left (history.state.focus, ReportsPage._leaveFrom). Every
+    // document route shares it; a document opened any other way (its own
+    // list, a page's link, Find, an address typed or pasted) closes as it
+    // always has.
+    //
+    // Whether the document at `doc` was opened from a report: its entry
+    // was pushed from one (history.state.from, as Back reads it).
+    closesBack(doc) {
+        const from = history.state && history.state.from;
+        if (!from || typeof history.back !== 'function') return false;
+        const { route, param } = App.matchRoute(App.parseHash(doc).path);
+        if (!route || !route.document || param === null) return false;
+        // a report itself ('#/reports/aging?…'), not the Report Center: its
+        // cards open reports, so a document over it came by Find or an address
+        const behind = App.matchRoute(App.parseHash(from).path);
+        return !!behind.route && behind.route.page === 'reports' && behind.param !== null;
+    },
+    // The step back, once the close is seen to be a dismissal (Close, ×,
+    // Escape) and not the app moving on: a void or a delete closes the
+    // dialog and moves to the list in the same breath, and reads the
+    // address on its way, so the list's address goes on the bar first, as
+    // before, and the step waits a moment. It is dropped when a move has
+    // started since, another dialog has opened or the address has changed.
+    // The entry gets the document's address back before the step, so
+    // Forward from the report opens the document again, as after Back.
+    _closeBack(doc, under) {
+        const seq = App._navSeq, n = App._nShown;
+        setTimeout(() => {
+            if (App._overtaken(seq) || App._nShown !== n || (location.hash || '#/') !== under) return;
+            const overlay = $('#modal-overlay');
+            if (overlay && !overlay.classList.contains('hidden')) return;
+            history.replaceState(history.state, '', doc);
+            history.back();
+        }, 0);
     },
 
     // The page a document's or a view's address opens over: the list route
@@ -950,8 +999,7 @@ const App = {
         // earlier value of every record); typed in, it said only "Couldn't
         // load this page" (skytech, 2.18.0 round 6).
         const notForReadOnly = () => App.NOT_FOR_READONLY_PAGES.includes(route.page) && App.isReadOnly();
-        const adminOnly = () => (App.ADMIN_ONLY_PAGES.includes(route.page) && App.role !== 'admin')
-            || notForReadOnly();
+        const adminOnly = () => App.pageClosed(route.page) || notForReadOnly();
         const showAdminOnly = () => {
             if (notForReadOnly()) {
                 $('#page-content').innerHTML = App._notForReadOnlyHtml(route.label);
@@ -1096,10 +1144,13 @@ const App = {
     _adminOnlyHtml(label, page) {
         const why = App._ADMIN_ONLY_WHY[page]
             || "Payroll and staff records open to an administrator's sign-in only.";
+        // a Bookkeeper can be given the payroll pages without the role (#2010)
+        const box = App.role === 'bookkeeper' && App.PAYROLL_PAGES.includes(page)
+            ? ', or tick Can run payroll on your sign-in there' : '';
         return `<div class="empty-state">
             <h3>${escapeHtml(label)} is for administrators</h3>
             <p>${escapeHtml(why)}
-               An administrator can change your role under Settings → Users.</p>
+               An administrator can change your role under Settings → Users${box}.</p>
             <p style="margin-top:12px;">
                 <a href="#/" class="btn btn-secondary">Return to Dashboard</a>
             </p>
@@ -1178,6 +1229,35 @@ const App = {
 
     isAdmin() { return App.role === 'admin'; },
 
+    // Can run payroll (#2010): an administrator, or a Bookkeeper whose
+    // sign-in an administrator ticked the box on. The server decides
+    // (/api/auth/status, can_run_payroll) and the page follows: every
+    // place that opens or hides a payroll page asks pageClosed below, and
+    // none keeps a rule of its own.
+    canRunPayroll: false,
+    mayRunPayroll() { return App.isAdmin() || App.canRunPayroll === true; },
+
+    // Is this page one the server refuses this sign-in? The
+    // administrator's pages, less the payroll ones for a sign-in that may
+    // run payroll.
+    pageClosed(page) {
+        if (!App.ADMIN_ONLY_PAGES.includes(page) || App.isAdmin()) return false;
+        return !(App.mayRunPayroll() && App.PAYROLL_PAGES.includes(page));
+    },
+
+    // The sidebar follows pageClosed: called when the role or the box is
+    // learned or changes.
+    syncRolePages() {
+        App.ADMIN_ONLY_PAGES.forEach(page => {
+            const link = document.querySelector(`#sidebar .nav-link[data-page="${page}"]`);
+            if (!link || !link.parentElement) return;
+            if (App.multiUser && App.pageClosed(page)) link.parentElement.dataset.hiddenRole = '1';
+            else delete link.parentElement.dataset.hiddenRole;
+        });
+        if (typeof App.syncSidebarHidden === 'function') App.syncSidebarHidden();
+    },
+    multiUser: false,
+
     setRole(role, username) {
         App.role = role || 'admin';
         if (username !== undefined) App.username = username || '';
@@ -1185,7 +1265,7 @@ const App = {
         document.body.classList.toggle('role-accountant', App.isAccountant());
         // the first page can open before the role is known
         const open = document.querySelector('#sidebar .nav-link.active');
-        if (App.role !== 'admin' && open && App.ADMIN_ONLY_PAGES.includes(open.dataset.page)) {
+        if (open && App.pageClosed(open.dataset.page)) {
             App.navigate(location.hash);
         }
         const page = document.getElementById('page-content');
@@ -1755,6 +1835,11 @@ const App = {
         // the Number column goes when the company does not use account numbers (#567)
         const numbers = accountNumbersOn();
         const columns = numbers ? 5 : 4;
+        // An account's row starts one step in from its detail heading, which
+        // is one step in from the type heading, as the Balance Sheet lays
+        // them out (#1892). The row's first cell carries it: the number, or
+        // the name where the company uses no numbers.
+        const rowIndent = 34;
         let html = `
             ${skipLinkHtml('#accounts-filter', 'Skip to the account filter')}
             <div class="page-header">
@@ -1769,7 +1854,7 @@ const App = {
                 </div>
             </div>
             <nav aria-labelledby="accounts-heading"><div class="table-container"><table>
-                <thead><tr>${numbers ? '<th scope="col" style="width:80px;">Number</th>' : ''}<th scope="col">Name</th><th scope="col" style="width:160px;">Type</th><th scope="col" class="amount" style="width:100px;">Balance</th><th scope="col" class="actions">Actions</th></tr></thead>
+                <thead><tr>${numbers ? '<th scope="col" style="width:104px;">Number</th>' : ''}<th scope="col">Name</th><th scope="col" style="width:160px;">Type</th><th scope="col" class="amount" style="width:100px;">Balance</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>`;
 
         for (const type of typeOrder) {
@@ -1797,8 +1882,8 @@ const App = {
                 const showPath = parent && (depth === 0 || tree.collides(a));
                 const haystack = escapeHtml(`${a.account_number || ''} ${a.name} ${path}`.toLowerCase());
                 html += `<tr${inactive ? ' class="row--dim"' : ''} data-account-id="${Number(a.id)}"${parent ? ` data-parent-id="${Number(parent.id)}"` : ''} data-account-row="${haystack}" data-account-type="${type}" data-account-detail="${escapeHtml(a.detail_type || '')}">
-                    ${numbers ? `<td style="font-family:var(--font-mono);">${escapeHtml(a.account_number || '')}</td>` : ''}
-                    <td style="padding-left:${10 + depth * 20}px;">${depth ? '<span aria-hidden="true" style="color:var(--gray-500);">└ </span>' : ''}<a href="${escapeHtml(App.accountRegisterHref(a))}" data-row-key="account:${Number(a.id)}" onclick="ReportsPage._leaveFrom(this)" style="font-weight:700; color:var(--text-link); text-decoration:none;" title="${escapeHtml(parent ? `Open the register: ${path}` : 'Open the register')}">${escapeHtml(a.name)}</a>${parent ? `<span class="visually-hidden">, sub-account of ${escapeHtml(tree.path(parent))}</span>` : ''}${parent ? ` <span class="account-path" aria-hidden="true"${showPath ? ' data-always="1"' : ' hidden'} style="font-size:11px; color:var(--gray-500);">${escapeHtml(path)}</span>` : ''}${a.is_control ? ` <span class="badge-control" title="${escapeHtml(a.control_purpose || 'the software finds this account by its number')}">control</span>` : ''}${inactive ? ' <span class="badge badge-draft">inactive</span>' : ''}</td>
+                    ${numbers ? `<td style="font-family:var(--font-mono); padding-left:${rowIndent}px;">${escapeHtml(a.account_number || '')}</td>` : ''}
+                    <td style="padding-left:${(numbers ? 10 : rowIndent) + depth * 20}px;">${depth ? '<span aria-hidden="true" style="color:var(--gray-500);">└ </span>' : ''}<a href="${escapeHtml(App.accountRegisterHref(a))}" data-row-key="account:${Number(a.id)}" onclick="ReportsPage._leaveFrom(this)" style="font-weight:700; color:var(--text-link); text-decoration:none;" title="${escapeHtml(parent ? `Open the register: ${path}` : 'Open the register')}">${escapeHtml(a.name)}</a>${parent ? `<span class="visually-hidden">, sub-account of ${escapeHtml(tree.path(parent))}</span>` : ''}${parent ? ` <span class="account-path" aria-hidden="true"${showPath ? ' data-always="1"' : ' hidden'} style="font-size:11px; color:var(--gray-500);">${escapeHtml(path)}</span>` : ''}${a.is_control ? ` <span class="badge-control" title="${escapeHtml(a.control_purpose || 'the software finds this account by its number')}">control</span>` : ''}${inactive ? ' <span class="badge badge-draft">inactive</span>' : ''}</td>
                     <td>${escapeHtml(T(a.detail_type_label || a.account_type))}</td>
                     <td class="amount">${formatCurrency(a.balance)}</td>
                     <td class="actions">
@@ -3447,6 +3532,11 @@ const App = {
     // Migrate Data too: its dry run and its import are refused to every
     // other role, so a bookkeeper had a page on which nothing worked.
     ADMIN_ONLY_PAGES: ['employees', 'payroll', 'hr-onboarding', 'hr-benefits', 'hr-earnings', 'hr-union', 'hr-local-tax', 'hr-deductions', 'hr-tax-forms', 'brokerage-deals', 'brokerage-agents', 'brokerage-plans', 'brokerage-trust', 'users', 'migrate'],
+    // ... and those of them a Bookkeeper who can run payroll opens (#2010):
+    // the pages whose requests the server's payroll rule lets through
+    // (app.main, _is_token_payroll_route). Onboarding is not one, nor the
+    // brokerage pages: they stay an administrator's.
+    PAYROLL_PAGES: ['employees', 'payroll', 'hr-benefits', 'hr-earnings', 'hr-union', 'hr-local-tax', 'hr-deductions', 'hr-tax-forms'],
     // Pages the server refuses a read-only sign-in, reads included.
     NOT_FOR_READONLY_PAGES: ['audit'],
 
@@ -3863,6 +3953,8 @@ const App = {
             // take a while on a big company, and that is not a failed start.
             if (window.SlowBooksBoot) window.SlowBooksBoot.drawn();
             App.checkReminders();
+            // pay stubs whose scheduled day has come (#1950), administrators only
+            if (typeof StubEmails !== 'undefined') StubEmails.checkDue();
         });
     },
 
@@ -3940,7 +4032,14 @@ const App = {
             const auth = await fetch('/api/auth/status', { credentials: 'same-origin' });
             if (auth.ok) {
                 const a = await auth.json();
+                // before the role: setRole asks which pages are closed
+                App.canRunPayroll = !!(a.user && a.user.can_run_payroll);
+                App.multiUser = !!a.multi_user;
                 if (a.user) App.setRole(a.user.role, a.user.username);
+                // someone is signed in (or this company asks for no sign-in),
+                // and not held at the one-time password: their typing counts
+                if ((a.user || !a.multi_user) && !(a.user && a.user.must_change_password)) AtTheScreen.start();
+                else AtTheScreen.stop();
                 // the installed app's icon: the company logo's, or the turtle's (pwa.js)
                 if (window.SlowBooksAppIcon) window.SlowBooksAppIcon(a.app_manifest_url, a.app_touch_icon_url);
                 if (a.user && a.user.must_change_password) {
@@ -3975,15 +4074,12 @@ const App = {
                     const main = document.getElementById('page-content');
                     if (main && main.parentElement) main.parentElement.insertBefore(banner, main);
                 }
-                if (!a.user || a.user.role === 'admin') { App.showAtCloseNotice(); App.showUpdateNotice(); }
-                if (a.multi_user && a.user && a.user.role !== 'admin') {
-                    // HR and payroll are admin functions; the server refuses
-                    // them for other roles, so do not offer the pages.
-                    App.ADMIN_ONLY_PAGES.forEach(page => {
-                        const link = document.querySelector(`#sidebar .nav-link[data-page="${page}"]`);
-                        if (link && link.parentElement) link.parentElement.dataset.hiddenRole = '1';
-                    });
-                    App.syncSidebarHidden();
+                if (!a.user || a.user.role === 'admin') { App.showAtCloseNotice(); App.showUpdateNotice(); App.showAutoUpdateNotice(); }
+                if (a.multi_user && a.user) {
+                    // HR and payroll are an administrator's, or a
+                    // Bookkeeper's who can run payroll; the server refuses
+                    // them to everyone else, so the pages are not offered.
+                    App.syncRolePages();
                 }
                 if (a.multi_user && a.user) {
                     const right = document.querySelector('.topbar-right');
@@ -4135,6 +4231,43 @@ const App = {
         });
     },
 
+    // What the last automatic update did (#1991): the next administrator to
+    // sign in is told, with the way forward, until one of them dismisses it.
+    // The server answers the notice to an administrator only, and writes its
+    // own words and its own link (the release's notes, or the download page).
+    async showAutoUpdateNotice() {
+        if (document.getElementById('auto-update-banner')) return;
+        let st;
+        try {
+            st = await API.get('/system/auto-update');
+        } catch (e) { return; }
+        const n = st && st.notice;
+        if (!n || !n.text) return;
+        const banner = document.createElement('div');
+        banner.id = 'auto-update-banner';
+        banner.setAttribute('role', 'status');
+        banner.style.cssText = 'background:var(--primary-light); border-bottom:1px solid var(--gray-300); padding:6px 16px; font-size:12px; display:flex; gap:12px; align-items:center;';
+        const link = n.link && n.link_text
+            ? ` <a href="${escapeHtml(n.link)}" target="_blank" rel="noopener">${escapeHtml(n.link_text)}</a>.`
+            : '';
+        banner.innerHTML = `<span>${escapeHtml(n.text)}${link}</span>
+            <button type="button" class="btn btn-sm btn-secondary" id="auto-update-dismiss">Dismiss</button>`;
+        const main = document.getElementById('page-content');
+        if (!main || !main.parentElement) return;
+        main.parentElement.insertBefore(banner, main);
+        const btn = document.getElementById('auto-update-dismiss');
+        if (btn) btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            try {
+                await API.post('/system/auto-update/dismiss');
+                banner.remove();
+            } catch (err) {
+                btn.disabled = false;
+                toast(err.message, 'error');
+            }
+        });
+    },
+
     // Stored figures the update from an older version corrected (#1843): an
     // administrator is told once, with the way to the list. Opening the list
     // or Dismiss puts it away; the list stays on Books Check.
@@ -4170,6 +4303,37 @@ const App = {
         btn.addEventListener('click', read);
         document.getElementById('books-update-open').addEventListener('click', read);
     },
+};
+
+// Someone is at the screen (#1991). A server that updates itself overnight
+// waits until nobody has worked for a while, and it knows of work only by
+// the requests it gets: typing in a long form sends none. So while a key
+// is pressed or the pointer is used, with this tab showing and someone
+// signed in, the page says so with one small read, at most every five
+// minutes. The read changes nothing; a failure is nobody's concern.
+const AtTheScreen = {
+    EVERY_MS: 5 * 60 * 1000,
+    on: false,
+    listening: false,
+    last: 0,
+    note() {
+        if (!AtTheScreen.on || document.visibilityState !== 'visible') return;
+        const now = Date.now();
+        if (now - AtTheScreen.last < AtTheScreen.EVERY_MS) return;
+        AtTheScreen.last = now;
+        try {
+            const asked = fetch('/api/system/activity', { credentials: 'same-origin' });
+            if (asked && asked.catch) asked.catch(() => {});
+        } catch (e) { /* nothing to do about it */ }
+    },
+    start() {
+        AtTheScreen.on = true;
+        if (AtTheScreen.listening) return;
+        AtTheScreen.listening = true;
+        document.addEventListener('keydown', AtTheScreen.note, { capture: true, passive: true });
+        document.addEventListener('pointerdown', AtTheScreen.note, { capture: true, passive: true });
+    },
+    stop() { AtTheScreen.on = false; },
 };
 
 // Top-level `const` creates a global *lexical* binding, not a window

@@ -21,6 +21,10 @@ const ReportsPage = {
         'profit-loss-class':    { label: () => T('Profit & Loss'),      open: (p) => ReportsPage.profitLossOfClass(p.class_id, null, p, p.from || null), keep: ['class_id'] },
         'profit-loss-unclassified': { label: () => `${T('P&L')} Unclassified`, open: (p) => ReportsPage.profitLossUnclassified(p) },
         'profit-loss-by-job':   { label: () => `${T('P&L')} by ${T('Job')}`, open: (p) => ReportsPage.profitLossByJob(p) },
+        // Combined reports (#1983): a column for each company file this
+        // install keeps; offered only where there are several
+        'combined-profit-loss': { label: () => `Combined ${T('Profit & Loss')}`, open: (p) => ReportsPage.combinedProfitLoss(p) },
+        'combined-balance-sheet': { label: () => `Combined ${T('Balance Sheet')}`, open: (p) => ReportsPage.combinedBalanceSheet(p), asOf: true },
         'account-transactions': { label: 'Drill-down',         open: (p) => (p.section || p.family)
             ? ReportsPage.openSetDrillDown({ section: p.section, family: p.family }, null, p.start_date, p.end_date, p.class_id || null, null, p.from || null, { job_id: p.job_id, period: p.period || null, exclude_adjusting: p.exclude_adjusting, basis: p.basis || '' })
             : (ReportsPage._addrBasis = p.basis || '', ReportsPage.openDrillDown(p.account_id, null, p.start_date, p.end_date, p.class_id || null, null, p.from || null, { job_id: p.job_id, period: p.period || null })) },
@@ -386,6 +390,12 @@ const ReportsPage = {
             }
         } catch (e) { /* render anyway */ }
 
+        // Combined reports (#1983): whether this install keeps several
+        // company files, and the ones this sign-in opens. A failed read is
+        // no card.
+        ReportsPage._combined = null;
+        try { ReportsPage._combined = await API.get('/reports/combined-companies'); } catch (e) { /* no cards */ }
+
         // The starred cards (#395, #794): the preference report_center_pins,
         // read beside the saved reports. Never set is the company's starting
         // stars (_defaultPins); an empty list is none; a failed read is none.
@@ -472,6 +482,14 @@ const ReportsPage = {
             card('1099-summary', '1099 Summary', 'Vendor payments for 1099 filing'),
             card('budget-vs-actual', 'Budget vs Actual', 'Monthly budget variance analysis'),
         ];
+        // Combined reports (#1983), where this install keeps several company
+        // files; a server that serves one company has no card for them.
+        if (ReportsPage._combined && ReportsPage._combined.available) {
+            cards.push(
+                card('combined-profit-loss', `Combined ${T('Profit & Loss')}`, Terms.text('Each company\'s Profit & Loss side by side, with a total. Amounts between the companies are not eliminated')),
+                card('combined-balance-sheet', `Combined ${T('Balance Sheet')}`, Terms.text('Each company\'s Balance Sheet side by side, with a total. Amounts between the companies are not eliminated')),
+            );
+        }
         // The job reports are construction-only cards (a Business or
         // Nonprofit company never sees them). Mirrors the nonprofit swap above.
         if (Terms.isConstruction()) {
@@ -535,6 +553,7 @@ const ReportsPage = {
         'profit-loss': 'statements', 'profit-loss-detail': 'statements',
         'profit-loss-by-class': 'statements', 'profit-loss-unclassified': 'statements',
         'profit-loss-by-job': 'statements', 'balance-sheet': 'statements',
+        'combined-profit-loss': 'statements', 'combined-balance-sheet': 'statements',
         'cash-flow': 'statements', 'financial-statements': 'statements',
         'statement-of-activities': 'statements', 'statement-of-financial-position': 'statements',
         'fund-balances': 'statements', 'functional-expenses': 'statements',
@@ -2268,6 +2287,56 @@ const ReportsPage = {
         const toolbar = ReportsPage._basisSelect('report-basis-select', basis, "ReportsPage.setParam('basis', this.value)", true);
         return { params, toolbar };
     },
+    // Columns by day, week, month or year on Income by Customer and Sales
+    // by Item (#1907): the Profit & Loss's Columns choice (#478), a param
+    // like Basis, so it rides on the address, the saved report and the
+    // PDF / CSV links. A year is the company's fiscal year.
+    _SALES_COLUMNS: { day: 'Day', week: 'Week (Sunday–Saturday)', month: 'Month', year: 'Year' },
+    _salesColumnsOpts(prefill) {
+        const by = prefill && Object.keys(ReportsPage._SALES_COLUMNS).includes(prefill.columns) ? prefill.columns : '';
+        const params = by ? { columns: by } : {};
+        const toolbar = `<div class="form-group">
+                    <label for="report-columns-select">Columns</label>
+                    <select id="report-columns-select" data-no-search onchange="ReportsPage.setParam('columns', this.value)">
+                        <option value="" ${by ? '' : 'selected'}>Total only</option>
+                        ${Object.entries(ReportsPage._SALES_COLUMNS).map(([k, label]) => `<option value="${k}" ${by === k ? 'selected' : ''}>${label}</option>`).join('')}
+                    </select>
+                </div>`;
+        return { params, toolbar };
+    },
+    _salesColumnsQs(params) {
+        const by = params && params.columns;
+        return Object.keys(ReportsPage._SALES_COLUMNS).includes(by) ? `&columns=${by}` : '';
+    },
+    // The dialog is wide while the report has a column per period, as the
+    // P&L's is, and its usual width without.
+    _salesColumnsWide(on) {
+        const modal = $('#modal');
+        if (modal) modal.classList.toggle('modal--wide', !!on);
+        if (window.App && App.syncBack) App.syncBack();
+    },
+    // The grid: `first` (the name column's heading) | a column per period |
+    // Total. `lines` are [{ name (html), amounts, total }], `total` the
+    // report's own; the columns carry theirs. It scrolls sideways inside
+    // its container when the columns are many.
+    _salesColumnsGrid(data, first, lines, total, empty) {
+        const cols = data.columns || [];
+        const money = (v) => (v ? formatCurrency(v) : '');
+        const rows = lines.map(l => `<tr${l.cls ? ` class="${l.cls}"` : ''}>
+                <td>${l.name}</td>
+                ${l.amounts.map(v => `<td class="amount">${money(v)}</td>`).join('')}
+                <td class="amount" style="font-weight:600;">${formatCurrency(l.total)}</td>
+            </tr>`).join('');
+        const foot = `<tr style="font-weight:700; background:var(--gray-50);">
+                <td>TOTAL</td>
+                ${cols.map(c => `<td class="amount">${formatCurrency(c.total)}</td>`).join('')}
+                <td class="amount">${formatCurrency(total)}</td>
+            </tr>`;
+        return `<div class="table-container" style="overflow-x:auto;"><table class="sales-columns-grid">
+                <thead><tr><th scope="col">${first}</th>${cols.map(c => `<th scope="col" class="amount" style="white-space:nowrap;">${escapeHtml(c.name)}</th>`).join('')}<th scope="col" class="amount">Total</th></tr></thead>
+                <tbody>${lines.length ? rows + foot : `<tr><td colspan="${cols.length + 2}" style="text-align:center; color:var(--gray-400);">${empty}</td></tr>`}</tbody>
+            </table></div>`;
+    },
     // What a drill-down opened from a view takes from it: the basis the
     // view was on, so the lines behind a figure are the figure's own.
     _basisKeep(params) {
@@ -2620,10 +2689,26 @@ const ReportsPage = {
         // the Basis switch the P&L has (#1062): on the cash basis a sale
         // counts when it is paid, in the proportion paid
         const basisOpts = ReportsPage._basisOpts(prefill);
+        // Sales by day, week, month or year across the dates (#1907)
+        const columnsOpts = ReportsPage._salesColumnsOpts(prefill);
         await ReportsPage.openPeriodModal(T("Income by Customer"), ReportsPage.defaultPeriod(), async (_period, range, p) => {
-            // the basis rides on the PDF and the CSV too (W-197)
-            const qs = `start_date=${range.start}&end_date=${range.end}${ReportsPage._basisQs(p)}`;
+            // the basis rides on the PDF and the CSV too (W-197), and so
+            // does the Columns choice
+            const qs = `start_date=${range.start}&end_date=${range.end}${ReportsPage._basisQs(p)}${ReportsPage._salesColumnsQs(p)}`;
+            ReportsPage._salesColumnsWide(ReportsPage._salesColumnsQs(p));
             const data = await API.get(`/reports/income-by-customer?${qs}`);
+            if (data.columns_by) {
+                // a customer's Sales in each column and the Total, which is
+                // the Sales column of the report without columns
+                const noun = data.columns_by;
+                const lines = data.items.map(i => ({
+                    name: i.customer_id ? ReportsPage._rowLink(`ReportsPage.openCustomer(${i.customer_id}, this)`, i.customer_name, `customer:${i.customer_id}`) : escapeHtml(i.customer_name),
+                    amounts: i.amounts, total: i.total_sales,
+                }));
+                return `${ReportsPage._exportButtons('income-by-customer', qs)}
+                    <p style="margin-bottom:12px; color:var(--gray-500);">${formatDate(data.start_date)} &mdash; ${formatDate(data.end_date)}, a column per ${noun}${ReportsPage._basisWords(data, ', ')}. ${hint(escapeHtml(Terms.text('Each column is Sales for its own dates: what was sold, before tax. The Total column is Sales for the whole period, and ties to the income on the Profit & Loss for the same dates.')), `${T('Income by Customer')} by ${noun}`)}</p>
+                    ${ReportsPage._salesColumnsGrid(data, escapeHtml(T('Customer')), lines, data.total_sales, 'No sales data')}`;
+            }
             // Sales is income only, before tax; a line on an item that posts
             // to a balance-sheet account (a security deposit) is Not income,
             // a column shown only when the period has one (W-195). Paid
@@ -2668,7 +2753,7 @@ const ReportsPage = {
                     <tbody>${rows || `<tr><td colspan="${cols}" style="text-align:center; color:var(--gray-400);">No sales data</td></tr>`}</tbody>
                 </table></div>
                 ${data.row_rule ? `<p class="report-note" style="margin-top:8px; color:var(--gray-500);">${escapeHtml(Terms.text(data.row_rule))}</p>` : ''}`;
-        }, "Dates", false, { reportType: 'income_by_customer', view: 'income-by-customer', params: { customer_id: (prefill || {}).customer_id || null, ...basisOpts.params }, prefill, toolbar: basisOpts.toolbar });
+        }, "Dates", false, { reportType: 'income_by_customer', view: 'income-by-customer', params: { customer_id: (prefill || {}).customer_id || null, ...basisOpts.params, ...columnsOpts.params }, prefill, toolbar: basisOpts.toolbar + columnsOpts.toolbar, wide: !!columnsOpts.params.columns });
     },
 
     // Past Customers (#436): a mailing list built from the books — one row
@@ -2677,10 +2762,35 @@ const ReportsPage = {
     // mail-merge CSV and Avery 5160 labels. Not a period report: the filter
     // bar is the whole of it, so it does not go through openPeriodModal; the
     // address carries every filter so a view can be bookmarked and saved (R7).
+    // The order is one of those params (#1958): the server sorts, so the
+    // rows, Save CSV and Labels PDF come in one order.
     _pastFilters: null,
+    _pastSeq: 0,
+
+    // The columns, by the key the server sorts them by.
+    _pastColumns() {
+        return [
+            { label: T('Customer'), key: 'name' },
+            { label: 'Company', key: 'company' },
+            { label: 'Phone', key: 'phone' },
+            { label: 'Service address', key: 'service_address' },
+            { label: Terms.text('First job'), key: 'first_job' },
+            { label: Terms.text('Last job'), key: 'last_job' },
+            { label: T('Jobs'), cls: 'amount', key: 'job_count' },
+            { label: 'Lifetime sales', cls: 'amount', key: 'lifetime_sales' },
+            { label: Terms.text('Last job'), key: 'last_job_name' },
+        ];
+    },
+
+    _pastHead() {
+        const f = ReportsPage._pastFilters || {};
+        return ReportsPage._pastColumns().map(c =>
+            sortableTh(c, { column: f.sort, direction: f.direction }, `ReportsPage.sortPastCustomers('${c.key}')`)).join('');
+    },
 
     async pastCustomers(prefill) {
         const p = prefill || {};
+        const sort = ReportsPage._pastColumns().some(c => c.key === p.sort) ? p.sort : '';
         ReportsPage._pastFilters = {
             last_job_from: p.last_job_from || '',
             last_job_to: p.last_job_to || '',
@@ -2692,6 +2802,8 @@ const ReportsPage = {
             min_sales: p.min_sales || '',
             active: ['all', 'active', 'inactive'].includes(p.active) ? p.active : 'all',
             include_do_not_contact: ['1', 'true'].includes(String(p.include_do_not_contact)) ? '1' : '',
+            sort,
+            direction: sort ? (p.direction === 'desc' ? 'desc' : 'asc') : '',
         };
         ReportsPage.setAddress('past-customers', ReportsPage._pastFilters);
         const f = ReportsPage._pastFilters;
@@ -2736,6 +2848,22 @@ const ReportsPage = {
         ReportsPage.loadPastCustomers();
     },
 
+    // A heading pressed: that column, or the other way if it is the one
+    // sorted by already. As on every list, a date starts newest first and
+    // the rest ascending.
+    sortPastCustomers(column) {
+        const f = ReportsPage._pastFilters;
+        if (!f || !ReportsPage._pastColumns().some(c => c.key === column)) return;
+        if (f.sort === column) {
+            f.direction = f.direction === 'asc' ? 'desc' : 'asc';
+        } else {
+            f.sort = column;
+            f.direction = ['first_job', 'last_job'].includes(column) ? 'desc' : 'asc';
+        }
+        ReportsPage.setAddress('past-customers', f);
+        return ReportsPage.loadPastCustomers({ sorted: true });
+    },
+
     _pastQs() {
         const qs = new URLSearchParams();
         for (const [k, v] of Object.entries(ReportsPage._pastFilters || {})) {
@@ -2744,13 +2872,24 @@ const ReportsPage = {
         return qs.toString();
     },
 
-    async loadPastCustomers() {
+    async loadPastCustomers({ sorted = false } = {}) {
         const content = $('#pc-content');
         if (!content) return;
-        content.innerHTML = '<div style="font-size:11px; color:var(--gray-500);">Loading…</div>';
+        const seq = ++ReportsPage._pastSeq;
+        // sorting keeps the rows up until they come back in their new order
+        if (!sorted) content.innerHTML = '<div style="font-size:11px; color:var(--gray-500);">Loading…</div>';
         try {
             const qs = ReportsPage._pastQs();
             const data = await API.get(`/customers/past${qs ? '?' + qs : ''}`);
+            if (seq !== ReportsPage._pastSeq) return;  // asked again since: the last press wins
+            // The keyboard stays on the control it is on by now, the heading
+            // pressed or one Tab has reached since: a row's link is found
+            // again by its row, which moves, and the buttons above the rows
+            // by their place, which does not. Focus outside is left alone.
+            const stops = () => [...content.querySelectorAll('a[href], button')];
+            const held = content.contains(document.activeElement) ? document.activeElement : null;
+            const heldRow = held && held.getAttribute('data-row-key');
+            const heldAt = held ? stops().indexOf(held) : -1;
             if (!data.rows.length) {
                 content.innerHTML = '<div class="empty-state"><p>Nothing in the books matches these filters.</p></div>';
                 return;
@@ -2774,11 +2913,16 @@ const ReportsPage = {
                     <button class="btn btn-sm btn-secondary" onclick="window.open('/api/customers/past/labels.pdf${qs ? '?' + qs : ''}','_blank')">Labels PDF</button>
                 </div>
                 <div class="table-container"><table>
-                    <thead><tr><th scope="col">${T('Customer')}</th><th scope="col">Company</th><th scope="col">Phone</th><th scope="col">Service address</th><th scope="col">${Terms.text('First job')}</th><th scope="col">${Terms.text('Last job')}</th><th scope="col" class="amount">${T('Jobs')}</th><th scope="col" class="amount">Lifetime sales</th><th scope="col">${Terms.text('Last job')}</th></tr></thead>
+                    <thead><tr>${ReportsPage._pastHead()}</tr></thead>
                     <tbody>${rows}</tbody>
                 </table></div>`;
-            ReportsPage._refocusRow(content);
+            if (!ReportsPage._refocusRow(content) && held) {
+                const back = heldRow ? content.querySelector(`[data-row-key="${CSS.escape(heldRow)}"]`) : stops()[heldAt];
+                // a row gone since leaves it on the heading sorted by
+                focusFor(back || content.querySelector('th.sort-active .th-sort'), _byKeyboard());
+            }
         } catch (err) {
+            if (seq !== ReportsPage._pastSeq) return;
             content.innerHTML = `<div style="color:var(--danger);">${escapeHtml(err.message)}</div>`;
         }
     },
@@ -2833,6 +2977,9 @@ const ReportsPage = {
         out.class_id = id(p.class_id);
         out.job_id = id(p.job_id);
         if (kind === 'sales' && (p.basis === 'cash' || p.basis === 'accrual')) out.basis = p.basis;
+        // the report's Columns choice (#1907): not the lines' own, kept so
+        // Back returns to the report as it was
+        if (kind === 'sales' && Object.keys(ReportsPage._SALES_COLUMNS).includes(p.columns)) out.columns = p.columns;
         return out;
     },
 
@@ -2848,7 +2995,7 @@ const ReportsPage = {
         const partyHead = kind === 'sales' ? T('Customer') : 'Vendor';
         const keep = ReportsPage._itemLinesParams(kind, p);
         const qs = new URLSearchParams({ item_id: itemKey });
-        for (const [k, v] of Object.entries(keep)) if (v) qs.set(k, v);
+        for (const [k, v] of Object.entries(keep)) if (v && k !== 'columns') qs.set(k, v);
         const data = await API.get(`/reports/${report}/lines?${qs.toString()}`);
         // a line's document opens at its own address; the lines keep
         // theirs on the entry left behind, so Back returns to them
@@ -2887,7 +3034,9 @@ const ReportsPage = {
         prefill = prefill || {};
         // the Basis switch the P&L has (#1062)
         const basisOpts = ReportsPage._basisOpts(prefill);
-        const params = { customer_id: prefill.customer_id || null, class_id: prefill.class_id || null, job_id: prefill.job_id || null, ...basisOpts.params };
+        // Amount by day, week, month or year across the dates (#1907)
+        const columnsOpts = ReportsPage._salesColumnsOpts(prefill);
+        const params = { customer_id: prefill.customer_id || null, class_id: prefill.class_id || null, job_id: prefill.job_id || null, ...basisOpts.params, ...columnsOpts.params };
         let customers = [], classes = [], jobs = [];
         try { customers = (await API.get('/customers?active_only=true&tree=1')).map(c => ({ ...c, name: customerLabel(c) })); } catch (e) { customers = []; }
         try { classes = await API.get('/classes?include_archived=true'); } catch (e) { classes = []; }
@@ -2899,9 +3048,33 @@ const ReportsPage = {
             + ReportsPage._itemPicker('sbi-job', T('Job'), jobs, params.job_id, 'job_id')
             + basisOpts.toolbar;
         await ReportsPage.openPeriodModal('Sales by Item', ReportsPage.defaultPeriod(), async (_period, range, p) => {
-            // the basis rides on the lines, the PDF and the CSV too
-            const qs = ReportsPage._itemQs(range, p, 'customer_id') + ReportsPage._basisQs(p);
+            // the basis rides on the lines, the PDF and the CSV too, and
+            // the Columns choice on the PDF and the CSV; the lines behind a
+            // row keep it for the way back
+            const dated = ReportsPage._itemQs(range, p, 'customer_id') + ReportsPage._basisQs(p);
+            const qs = dated + ReportsPage._salesColumnsQs(p);
+            ReportsPage._salesColumnsWide(ReportsPage._salesColumnsQs(p));
             const data = await API.get(`/reports/sales-by-item?${qs}`);
+            if (data.columns_by) {
+                // an item's Amount in each column and the Total, which is
+                // the Amount column of the report without columns; a name
+                // opens the lines behind the row for the whole period
+                const noun = data.columns_by;
+                const nameLink = (key, name) => {
+                    const open = escapeHtml(`ReportsPage.openItemLines('sales', ${JSON.stringify(key)}, ${JSON.stringify(qs)}, this)`);
+                    return `<a href="javascript:void(0)" style="color:var(--text-link); text-decoration:none;" data-row-key="item:${key}" onclick="${open}">${escapeHtml(name)}</a>`;
+                };
+                const lines = data.items.map(i => ({
+                    name: nameLink(i.item_id === null ? 'none' : i.item_id, i.item_name),
+                    amounts: i.amounts, total: i.amount,
+                }));
+                if (data.unapplied_amount !== null && data.unapplied_amount !== undefined) {
+                    lines.push({ name: nameLink('unapplied', data.unapplied_label), amounts: data.unapplied_amounts, total: data.unapplied_amount, cls: 'sbi-unapplied' });
+                }
+                return `${ReportsPage._exportButtons('sales-by-item', qs)}
+                    <p style="margin-bottom:12px; color:var(--gray-500);">${formatDate(data.start_date)} &mdash; ${formatDate(data.end_date)}, a column per ${noun}${ReportsPage._basisWords(data, ', ')}. ${hint('Each column is the Amount sold in its own dates. The Total column is the Amount for the whole period. Click an item for the lines behind it.', `Sales by Item by ${noun}`)}</p>
+                    ${ReportsPage._salesColumnsGrid(data, 'Item', lines, data.total_amount, 'No sales in this period')}`;
+            }
             const money = (v) => v === null || v === undefined ? '—' : formatCurrency(v);
             const pct = (v) => v === null || v === undefined ? '—' : `${v.toFixed(1)}%`;
             let rows = data.items.map(i => {
@@ -2946,7 +3119,7 @@ const ReportsPage = {
                     <thead><tr><th scope="col">Item</th><th scope="col">Type</th><th scope="col" class="amount">Qty</th><th scope="col" class="amount">Amount</th><th scope="col" class="amount">Avg price</th><th scope="col" class="amount">COGS</th><th scope="col" class="amount">Margin</th><th scope="col" class="amount">Margin %</th></tr></thead>
                     <tbody>${rows || '<tr><td colspan="8" style="text-align:center; color:var(--gray-400);">No sales in this period</td></tr>'}</tbody>
                 </table></div>`;
-        }, "Dates", false, { reportType: 'sales_by_item', view: 'sales-by-item', params, prefill, toolbar });
+        }, "Dates", false, { reportType: 'sales_by_item', view: 'sales-by-item', params, prefill, toolbar: toolbar + columnsOpts.toolbar, wide: !!columnsOpts.params.columns });
     },
 
     async purchasesByItem(prefill) {
@@ -4072,6 +4245,101 @@ ReportsPage.profitLossByClass = async function (prefill) {
                     ? `ReportsPage.openSetDrillDown(${args({ section: ReportsPage._GRID_TOTAL_SETS[key] }, null, range.start, range.end, null, null, 'profit-loss-by-class')})` : null,
             })}`;
     }, "Dates", false, { reportType: 'profit_loss_by_class', view: 'profit-loss-by-class', params, prefill, toolbar, wide: true, afterRender: (_c, first) => { ReportsPage._gridFit(); if (first && prefill && prefill.jump) ReportsPage.gridJumpTo(prefill.jump); } });
+};
+
+// ---------------------------------------------------------------------------
+// Combined Profit & Loss and Combined Balance Sheet (#1983): a column for
+// each company file this install keeps and a Total column. Each column is
+// that company's own statement for the same dates and basis; the server
+// lines the accounts up by number and name and hands the rows down ready
+// to draw. Nothing between the companies is eliminated, and the report
+// says so. Only the companies this sign-in opens are offered; the server
+// checks every one named.
+// ---------------------------------------------------------------------------
+ReportsPage._combined = null;
+
+ReportsPage._combinedChooser = function (offered, params) {
+    const chosen = new Set(String(params.companies || '').split(',').filter(Boolean));
+    const picks = offered.companies.map(c => `<label><input type="checkbox" name="company_pick" value="${escapeHtml(c.file)}" ${!chosen.size || chosen.has(c.file) ? 'checked' : ''}> ${escapeHtml(c.name)}${c.current ? ' <span style="color:var(--text-muted)">(this company)</span>' : ''}</label>`).join('');
+    return `
+        <div class="form-group full-width">
+            <div class="grid-step__buttons">
+                <button type="button" class="btn btn-sm btn-secondary" id="grid-choose-btn" aria-expanded="false" aria-controls="grid-chooser" onclick="ReportsPage.toggleChooser()">Choose companies…</button>
+                <span id="grid-choice" class="grid-live">${chosen.size ? `${chosen.size} chosen` : ''}</span>
+            </div>
+            <fieldset id="grid-chooser" class="grid-chooser" hidden>
+                <legend>Companies to show</legend>
+                <div class="grid-chooser__list">${picks}</div>
+                <div class="grid-chooser__actions">
+                    <button type="button" class="btn btn-sm btn-primary" onclick="ReportsPage.applyChooser('companies')">Apply</button>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="ReportsPage.checkAll(true)">All</button>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="ReportsPage.checkAll(false)">None</button>
+                </div>
+            </fieldset>
+        </div>`;
+};
+
+// The rows as the server lined them up: a blank cell where a company has
+// no such account, never a zero.
+ReportsPage._combinedTable = function (data) {
+    const cols = data.companies;
+    const empties = '<td></td>'.repeat(cols.length + 1);
+    const money = (a) => (a === null || a === undefined ? '' : formatCurrency(a));
+    const subtotal = 'font-weight:600; background:var(--gray-50);';
+    let inGroup = false;
+    const body = data.rows.map(r => {
+        const words = escapeHtml(r.label);
+        const cells = () => r.amounts.map(a => `<td class="amount">${money(a)}</td>`).join('') + `<td class="amount">${money(r.total)}</td>`;
+        if (r.kind === 'section') { inGroup = false; return `<tr class="grid-section"><th scope="row">${words}</th>${empties}</tr>`; }
+        if (r.kind === 'group') { inGroup = true; return `<tr class="bs-group"><th scope="row" style="padding-left:16px; font-weight:600;">${words}</th>${empties}</tr>`; }
+        if (r.kind === 'account') return `<tr><th scope="row" style="padding-left:${inGroup ? 36 : 24}px;">${words}</th>${cells()}</tr>`;
+        if (r.kind === 'group-total') return `<tr style="font-weight:600;"><th scope="row" style="padding-left:16px;">${words}</th>${cells()}</tr>`;
+        const style = r.kind === 'grand-total' ? 'font-weight:700; background:var(--primary-light);' : subtotal;
+        return `<tr style="${style}"><th scope="row">${words}</th>${cells()}</tr>`;
+    }).join('');
+    return `
+        <div class="table-container table-container--scroll grid-scroll" id="grid-scroll" tabindex="0" role="region" aria-label="${escapeHtml(data.title)}">
+            <table class="pivot-grid">
+                <thead><tr><th scope="col">Account</th>${cols.map(c => `<th scope="col" class="amount">${escapeHtml(c.name)}</th>`).join('')}<th scope="col" class="amount">Total</th></tr></thead>
+                <tbody>${body}</tbody>
+            </table>
+        </div>`;
+};
+
+ReportsPage._combinedReport = async function (name, title, asOf, prefill) {
+    let offered = ReportsPage._combined;
+    if (!offered) {
+        try { offered = ReportsPage._combined = await API.get('/reports/combined-companies'); } catch (e) { offered = null; }
+    }
+    if (!offered || !offered.available) {
+        toast((offered && offered.sentence) || `${title} is not available here.`, 'error');
+        return;
+    }
+    const params = {};
+    if (prefill && prefill.companies) params.companies = String(prefill.companies);
+    if (prefill && ['cash', 'accrual'].includes(prefill.basis)) params.basis = prefill.basis;
+    const toolbar = ReportsPage._combinedChooser(offered, params)
+        + ReportsPage._basisSelect('report-basis-select', params.basis || '', "ReportsPage.setParam('basis', this.value)", true);
+    await ReportsPage.openPeriodModal(title, ReportsPage.defaultPeriod(), async (_period, range, p) => {
+        const dates = asOf ? `as_of_date=${range.as_of_date}` : `start_date=${range.start}&end_date=${range.end}`;
+        const qs = `${dates}${p.companies ? `&companies=${encodeURIComponent(p.companies)}` : ''}${ReportsPage._basisQs(p)}`;
+        const data = await API.get(`/reports/combined-${name}?${qs}`);
+        const when = asOf ? `As of ${formatDate(data.as_of_date)}` : `${escapeHtml(data.start_date)} — ${escapeHtml(data.end_date)}`;
+        const notes = [...data.left_out.map(c => `Left out: ${c.name}. ${c.reason}`), ...data.notes]
+            .map(n => `<p class="basis-note" style="margin-bottom:8px; font-size:12px; color:var(--gray-600);">${escapeHtml(n)}</p>`).join('');
+        return `${ReportsPage._exportButtons(`combined-${name}`, qs)}
+            <p style="margin-bottom:8px; color:var(--gray-500);">${when}${ReportsPage._basisWords(data)} &middot; <strong id="combined-not-eliminated">${escapeHtml(data.not_eliminated)}</strong></p>
+            ${notes}
+            ${ReportsPage._combinedTable(data)}`;
+    }, asOf ? "As Of" : "Dates", asOf, { view: 'combined-' + name, params, prefill, toolbar, wide: true, afterRender: () => ReportsPage._gridFit() });
+};
+
+ReportsPage.combinedProfitLoss = function (prefill) {
+    return ReportsPage._combinedReport('profit-loss', `Combined ${T('Profit & Loss')}`, false, prefill);
+};
+
+ReportsPage.combinedBalanceSheet = function (prefill) {
+    return ReportsPage._combinedReport('balance-sheet', `Combined ${T('Balance Sheet')}`, true, prefill);
 };
 
 // P&L by Job (R13, #242): the same grid with a column per job and "No job"
@@ -6057,7 +6325,8 @@ ReportsPage.booksCheckUpdateRow = function (c) {
     const link = href && c.document_id !== null
         ? ReportsPage._rowLink(`ReportsPage.openBooksCheckDocument(${JSON.stringify(href)}, this)`, name, `update:${c.id}`)
         : escapeHtml(name);
-    const cell = (which) => c.figures.map(f => `${escapeHtml(f.label)}: ${escapeHtml(f[which])}`).join('<br>');
+    // a count a later update put back says so beside what it says now
+    const cell = (which) => c.figures.map(f => `${escapeHtml(f.label)}: ${escapeHtml(f[which])}${which === 'now' && f.note ? ` (${escapeHtml(f.note)})` : ''}`).join('<br>');
     return `<tr>
         <td>${link}</td>
         <td style="white-space:nowrap">${c.date ? formatDate(c.date) : ''}</td>
@@ -6085,12 +6354,14 @@ ReportsPage.booksCheckUpdate = async function () {
                 source,
                 row: ReportsPage.booksCheckUpdateRow,
             })}` : '');
+    // what it did to the counts of items, as Books Check says it
+    const about = (done.about_items || []).map(said => `<p style="margin-bottom:6px;">${escapeHtml(said)}</p>`).join('');
     const body = done.changed
         ? `<p style="margin-bottom:6px;">${escapeHtml(`The update to ${done.version} set these stored figures to what the payments, credits, entries and stock movements behind them make them. An older version had left them out of step. Nothing in the ledger changed.`)}</p>
-            ${done.items ? '<p style="margin-bottom:6px;">An item\'s count is now what its stock movements come to. Before 2.27.0 a starting quantity typed on a new item was not recorded as one: where the shelf holds more than the item says, enter it with Adjust Quantity.</p>' : ''}
+            ${about}
             ${list('books-update-unpaid', 'Stored as paid, with no payment on record', first, unpaid)}
             ${list('books-update-others', 'Other figures corrected', others, done.changed - unpaid)}`
-        : '<div class="empty-state"><p>The update found every stored figure right. There is nothing to list.</p></div>';
+        : `<div class="empty-state"><p>The update found every stored figure right.${about ? '' : ' There is nothing to list.'}</p></div>${about}`;
     openModal('Corrected by the Update', `${body}
         <div class="form-actions">${ReportsPage._backButton('books-check', {})}
             <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button></div>`, { wide: true });

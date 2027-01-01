@@ -1,3 +1,4 @@
+import re
 from datetime import date as dt_date, datetime
 from decimal import Decimal
 from typing import Optional
@@ -6,6 +7,18 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from app.schemas.common import StrictModel, WholeCents
 
 from app.models.job_costing import ALLOCATION_METHODS
+
+# what a cost type code may not hold: the job pages carry the code in their
+# markup, and none of these belongs in a code. A typographic quote is refused
+# as the straight one is, because macOS writes the one for the other as it is
+# typed (#1944): the curly and low quotes, and the angle quotes it uses in some
+# regions. Then the full-width forms of the refused characters. Checked on a
+# new code only: a code already in a file is read as it is.
+_COST_TYPE_CODE_REFUSED = re.compile(
+    r"[<>\"'`\\\x00-\x1f\x7f"
+    r"\u2018-\u201f\u00ab\u00bb\u2039\u203a"
+    r"\uff02\uff07\uff1c\uff1e\uff3c\uff40]"
+)
 
 
 def _strip_required(label):
@@ -38,6 +51,8 @@ class CostTypeCreate(StrictModel):
         v = (v or "").strip().lower().replace(" ", "_")
         if not v or len(v) > 20:
             raise ValueError("Cost type code is required (20 characters max)")
+        if _COST_TYPE_CODE_REFUSED.search(v):
+            raise ValueError("A cost type code cannot hold quotes, <, > or \\")
         return v
 
     _name = field_validator("name")(_strip_required("Cost type name"))
@@ -177,7 +192,9 @@ class JobCostLineResponse(BaseModel):
     cost_type: Optional[str] = None
     description: Optional[str] = None
     quantity: Decimal
-    rate: Decimal
+    # None on a line that names an employee, for a reader without payroll
+    # access (2.34.1): its employee_id and time_entry_id are None too
+    rate: Optional[Decimal] = None
     amount: Decimal
     debit_account_id: int
     debit_account_name: Optional[str] = None

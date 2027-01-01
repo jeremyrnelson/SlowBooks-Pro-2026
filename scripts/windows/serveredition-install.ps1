@@ -13,6 +13,28 @@
 # against the installed exe and starts the server. Undo everything with
 # serveredition-uninstall.ps1.
 #
+# The app's own "Serve this office from this computer" runs this same file,
+# elevated, with -FromApp and -KeepProcessId and nothing else. Run by hand
+# (neither switch given) it does what it always did. With -FromApp:
+#   - the window that started it (-KeepProcessId) is left open, so it can say
+#     how it ended; every other SlowBooksPro process is stopped as before;
+#   - the exe has to be under Program Files (an all-users install), because
+#     the task runs it as SYSTEM;
+#   - what is written to the screen is also kept in
+#     <data home>\serveredition-install.log;
+#   - the exit code says how it ended:
+#       0  serving
+#       2  serving, and the server already had books, which were kept
+#          (any desktop books of the account that ran it were not copied)
+#       4  serving, but this PC's network is marked Public in Windows, so
+#          the firewall rule does not let other computers in yet
+#       6  both of those
+#      10  SlowBooksPro.exe not found
+#      11  the exe is not under Program Files
+#      12  the data home's permissions could not be set
+#      13  the server did not answer
+#       1  any other failure (the log has it)
+#
 # ASCII only in this file - Windows PowerShell 5.1 parses BOM-less scripts
 # as ANSI and em-dashes break the parser.
 # ============================================================================
@@ -20,12 +42,23 @@
 param(
     [int]$Port = 3001,
     [string]$ExePath = "",
-    [string]$DataDir = "$env:ProgramData\SlowBooksPro"
+    [string]$DataDir = "$env:ProgramData\SlowBooksPro",
+    [switch]$FromApp,
+    [int]$KeepProcessId = 0
 )
 
 $ErrorActionPreference = "Stop"
 $TaskName = "SlowBooksProServer"
 $RuleName = "SlowBooks Pro Server Edition"
+
+# How a failure ends: exit 1 by hand, as always; the app is told which one.
+function Stop-Install([int]$code) {
+    if ($FromApp) {
+        try { Stop-Transcript | Out-Null } catch { }
+        exit $code
+    }
+    exit 1
+}
 
 # The layout the app uses everywhere: $DataDir is the home, the books live
 # in $DataDir\data (companies\, companies.json, backups\, launcher.log) and
@@ -44,10 +77,28 @@ if (-not $ExePath) {
 # error on a missing path under ErrorActionPreference=Stop, which aborted
 # the whole install before the firewall/task steps with no guidance (#65).
 if (-not (Test-Path $ExePath)) {
+    if ($FromApp) { exit 10 }
     throw ("SlowBooksPro.exe not found at $ExePath - run this script from " +
         "the installed app's _internal\scripts\windows\ folder, or pass -ExePath")
 }
 $ExePath = (Resolve-Path $ExePath).Path
+
+# The task below runs the exe as SYSTEM. Under Program Files only an
+# administrator can replace it; a copy installed for one user sits in that
+# user's own folder, where that user (or anything running as them) could
+# swap it for a program that then runs as SYSTEM. The app refuses such a
+# copy before it asks for permission, and this is the same check made again
+# on the elevated side. Windows' own record of where Program Files is, not
+# an environment variable.
+# Run by hand the script goes on, as it always has, and says so plainly.
+$pf = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion" -Name ProgramFilesDir).ProgramFilesDir
+if (-not $pf -or -not $ExePath.ToLower().StartsWith($pf.TrimEnd("\").ToLower() + "\")) {
+    if ($FromApp) { exit 11 }
+    Write-Host "WARNING: $ExePath is not under Program Files." -ForegroundColor Yellow
+    Write-Host "  The server will run it with full control of this PC, so make sure only" -ForegroundColor Yellow
+    Write-Host "  administrators can change that folder. The all-users install of" -ForegroundColor Yellow
+    Write-Host "  SlowBooks Pro (under Program Files) is the safe place to serve from." -ForegroundColor Yellow
+}
 
 function Test-HasBooks([string]$dir) {
     if (-not (Test-Path $dir)) { return $false }
@@ -59,17 +110,27 @@ function Test-HasBooks([string]$dir) {
 # Nothing is moved or copied while a server holds the files open.
 Write-Host ">> Stopping any running server"
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-Get-Process -Name SlowBooksPro -ErrorAction SilentlyContinue | Stop-Process -Force
+# (-KeepProcessId: the app's own window, which waits for this script; its
+# server, a second SlowBooksPro process, is stopped with the rest.)
+Get-Process -Name SlowBooksPro -ErrorAction SilentlyContinue |
+    Where-Object { $_.Id -ne $KeepProcessId } | Stop-Process -Force
 Start-Sleep -Seconds 2
 
 New-Item -ItemType Directory -Force -Path $ServerData | Out-Null
+if ($FromApp) {
+    # Nobody sees this window; a log that cannot be written stops nothing.
+    try { Start-Transcript -Path (Join-Path $DataDir "serveredition-install.log") -Force | Out-Null } catch { }
+}
+$KeptServerBooks = $false
 
 # A 2.31.2-or-earlier server install: books directly under $DataDir and
 # the .env at C:\ProgramData\.env. Move them into the layout above once;
 # a later run finds nothing to move.
 if ((Test-HasBooks $DataDir) -and -not (Test-HasBooks $ServerData)) {
     Write-Host ">> Moving the books from $DataDir into $ServerData"
-    foreach ($name in "companies", "uploads", "backups", "companies.json", "connect-urls.txt", "launcher.log") {
+    # (The firm profile's three files too: a server updated in place, still
+    # on the old layout, may have had one set up before this script ran again.)
+    foreach ($name in "companies", "uploads", "backups", "companies.json", "firm.json", "firm.json.bak", "firm-audit.log", "connect-urls.txt", "launcher.log") {
         $src = Join-Path $DataDir $name
         if (Test-Path $src) {
             Move-Item $src -Destination $ServerData -Force
@@ -94,15 +155,51 @@ if ((Test-HasBooks $DataDir) -and -not (Test-HasBooks $ServerData)) {
 # Bring existing desktop-mode books along (docs promised this; the script
 # previously only created an empty folder, #65, and then looked one folder
 # too high, so it copied nothing). Copies the company files, the manifest,
-# the .env (without it, payroll bank numbers and stored credentials cannot
-# be decrypted), uploads and backups - not the webview cache or logs. Only
-# runs when the server has no company files yet, so it can never clobber
-# an active server's books.
+# the firm profile when there is one, the .env (without it, payroll bank
+# numbers and stored credentials cannot be decrypted), uploads and backups -
+# not the webview cache or logs. Only runs when the server has no company
+# files yet, so it can never clobber an active server's books.
+#
+# Everything the app keeps in the desktop data folder, and where it goes.
+# A new file there is added to one of these two lists.
+#
+# Goes to the server (the books, and what opens them or signs people in):
+#   companies\          the company files (and anything beside them)
+#   companies.json      the list of companies
+#   *.db                company files from before the companies\ folder
+#   uploads\, backups\  attachments, and the backups with their copies of
+#                       the firm profile
+#   firm.json           the firm profile: the firm's people, their password
+#                       hashes and each company's sign-in address. Without
+#                       it the served copy has no firm sign-in, and a
+#                       company made under the firm has nobody who can
+#                       sign in
+#   firm.json.bak       the firm profile as it was before its last change
+#   firm-audit.log      the firm's own log of those changes
+#   ..\.env             the keys (beside the data folder)
+#
+# Stays on the desktop (this Windows account's own, or made again there):
+#   .firm.lock, app.lock, claude-relay.lock, claude-relay.line,
+#   claude-relay.open.*        locks; they hold nothing
+#   firm-removed-*.json        a firm profile that was removed and set aside;
+#                              nothing signs in with it
+#   *.db.keyring (data root)   a company under a recovery key; the app does
+#                              not serve those, and a server cannot open one
+#   claude-relay*.json         this desktop's own link to an AI assistant;
+#                              the server is connected from its own Settings
+#   local-templates\           document layouts the server would run as
+#                              SYSTEM, from a folder an ordinary account can
+#                              write to; an administrator puts them on the
+#                              server by hand
+#   office-serving.json        the desktop's note that this PC serves
+#   startup-progress.json, text-size.json, window-geometry.json,
+#   webview\, viewer\, Reports\  the window's own state and saved files
+#   launcher.log, connect-urls.txt  the server writes its own
 $DesktopHome = Join-Path $env:LOCALAPPDATA "SlowBooksPro"
 $DesktopData = Join-Path $DesktopHome "data"
 if (-not (Test-HasBooks $ServerData) -and (Test-HasBooks $DesktopData)) {
     Write-Host ">> Copying your desktop books from $DesktopData"
-    foreach ($name in "companies", "uploads", "backups", "companies.json") {
+    foreach ($name in "companies", "uploads", "backups", "companies.json", "firm.json", "firm.json.bak", "firm-audit.log") {
         $src = Join-Path $DesktopData $name
         if (Test-Path $src) {
             Copy-Item $src -Destination $ServerData -Recurse -Force
@@ -122,6 +219,7 @@ if (-not (Test-HasBooks $ServerData) -and (Test-HasBooks $DesktopData)) {
     Write-Host ">> Desktop copies are untouched; the server now uses $ServerData"
 } elseif (Test-HasBooks $ServerData) {
     Write-Host ">> $ServerData already has company files - leaving them as-is"
+    $KeptServerBooks = $true
 }
 
 # C:\ProgramData lets every local account read what is created under it,
@@ -134,10 +232,17 @@ Write-Host ">> Restricting $DataDir to SYSTEM and Administrators"
 # server could not read companies.json. The /reset then makes every existing
 # file and folder inherit the two entries.
 icacls $DataDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q | Out-Null
-if ($LASTEXITCODE -ne 0) { Write-Host "icacls could not set $DataDir (exit $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
+if ($LASTEXITCODE -ne 0) { Write-Host "icacls could not set $DataDir (exit $LASTEXITCODE)" -ForegroundColor Red; Stop-Install 12 }
+# Owned by the Administrators group, whoever made the folder or anything in
+# it: an owner can always give themselves access again, so a folder an
+# ordinary account made beforehand would stay that account's to open. The
+# server also only updates itself (Settings > Users and security > Updates,
+# off by default) from a folder that SYSTEM and Administrators alone own.
+icacls $DataDir /setowner "*S-1-5-32-544" /T /C /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Host "icacls could not set the owner of $DataDir (exit $LASTEXITCODE)" -ForegroundColor Red; Stop-Install 12 }
 if (Get-ChildItem $DataDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1) {
     icacls "$DataDir\*" /reset /T /C /Q | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Host "icacls could not reset the files under $DataDir (exit $LASTEXITCODE)" -ForegroundColor Red; exit 1 }
+    if ($LASTEXITCODE -ne 0) { Write-Host "icacls could not reset the files under $DataDir (exit $LASTEXITCODE)" -ForegroundColor Red; Stop-Install 12 }
 }
 
 # Private and domain networks only: a laptop host on a public network
@@ -184,7 +289,7 @@ if (-not $healthy) {
         Get-Content $log -Tail 15 | ForEach-Object { Write-Host ("   " + $_) }
     }
     Write-Host "   Fix what it says, then: Start-ScheduledTask -TaskName $TaskName"
-    exit 1
+    Stop-Install 13
 }
 
 # A Windows network marked Public gets no port from the rule above (Windows
@@ -215,3 +320,11 @@ Write-Host "It starts automatically with Windows (before anyone logs in)."
 Write-Host "If this is a new company, open http://localhost:$Port on this PC now and set the"
 Write-Host "administrator password: until it is set, anyone on the network could."
 Write-Host "Plain HTTP - trusted networks only."
+
+if ($FromApp) {
+    try { Stop-Transcript | Out-Null } catch { }
+    $code = 0
+    if ($KeptServerBooks) { $code += 2 }
+    if ($public) { $code += 4 }
+    exit $code
+}

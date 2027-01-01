@@ -139,3 +139,303 @@ def test_the_install_acl_grants_on_the_folder_and_resets_the_files():
     assert text.count("$LASTEXITCODE -ne 0") >= 2
     assert "/health" in text and "Get-Content $log -Tail" in text
     assert "Get-NetConnectionProfile" in text and "Set-NetConnectionProfile" in text
+
+
+# ---------------------------------------------------------------------------
+# Started by the app (#1961): -FromApp and -KeepProcessId
+# ---------------------------------------------------------------------------
+
+UNINSTALL = SCRIPTS / "serveredition-uninstall.ps1"
+
+
+def _code(path):
+    """The script without its comment lines."""
+    return "\n".join(
+        ln
+        for ln in path.read_text(encoding="utf-8").splitlines()
+        if not ln.lstrip().startswith("#")
+    )
+
+
+def _param_block(path):
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"^param\((.*?)^\)", text, re.M | re.S)
+    assert m, path.name
+    return m.group(1)
+
+
+def test_run_by_hand_the_new_switches_are_off():
+    # neither switch given: $FromApp is false and no process has id 0, so
+    # the script stops what it always stopped and ends as it always did
+    for path in (INSTALL, UNINSTALL):
+        block = _param_block(path)
+        assert "[switch]$FromApp" in block, path.name
+        assert "[int]$KeepProcessId = 0" in block, path.name
+    block = _param_block(INSTALL)
+    assert "[int]$Port = 3001" in block
+    assert '[string]$DataDir = "$env:ProgramData\\SlowBooksPro"' in block
+    # the parameters come before any statement, after #Requires
+    for path in (INSTALL, UNINSTALL):
+        code = _code(path).strip()
+        assert code.startswith("param("), path.name
+        assert "#Requires -RunAsAdministrator" in path.read_text(encoding="utf-8")
+
+
+def test_the_apps_window_is_the_one_process_left_running():
+    for path in (INSTALL, UNINSTALL):
+        code = _code(path)
+        kills = [ln for ln in code.splitlines() if "Stop-Process -Force" in ln]
+        assert len(kills) == 1, path.name
+        start = code.index("Get-Process -Name SlowBooksPro")
+        stop = code.index("Stop-Process -Force", start)
+        assert (
+            "Where-Object { $_.Id -ne $KeepProcessId }" in code[start:stop]
+        ), path.name
+
+
+def test_a_failure_exits_1_by_hand_and_with_its_own_code_from_the_app():
+    code = _code(INSTALL)
+    helper = code[code.index("function Stop-Install([int]$code) {") :]
+    helper = helper[: helper.index("\n}\n")]
+    assert "if ($FromApp) {" in helper and "exit $code" in helper
+    assert helper.rstrip().endswith("exit 1")
+    assert code.count("Stop-Install 12") == 3  # the three icacls steps
+    assert code.count("Stop-Install 13") == 1  # the server did not answer
+    # the only bare exits left are the helper's own and the -FromApp ones
+    bare = re.findall(r"(?<![\w(-])exit (\$code|\d+)(?=[\s;}]|$)", code)
+    assert sorted(bare) == ["$code", "$code", "1", "10", "11"], bare
+    # by hand a missing exe still throws its sentence
+    missing = code[code.index("if (-not (Test-Path $ExePath)) {") :]
+    missing = missing[: missing.index("\n}\n")]
+    assert "if ($FromApp) { exit 10 }" in missing and "throw (" in missing
+    assert missing.index("exit 10") < missing.index("throw (")
+
+
+def test_from_the_app_the_exe_must_be_under_program_files():
+    # the task runs it as SYSTEM: a copy in a folder its user can write to
+    # would let that user run a program as SYSTEM
+    code = _code(INSTALL)
+    check = code[code.index("$pf = (Get-ItemProperty") :]
+    check = check[: check.index("\n}\n")]
+    assert "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion" in check
+    assert "ProgramFilesDir" in check
+    assert "if ($FromApp) { exit 11 }" in check
+    # run by hand it goes on, as it always has, and says what that means
+    assert check.index("if ($FromApp) { exit 11 }") < check.index("WARNING:")
+    assert "is not under Program Files" in check
+    assert "$env:ProgramFiles" not in code  # Windows' record, not a variable
+    # before anything is stopped, moved or registered
+    assert code.index("exit 11") < code.index("Stop-ScheduledTask")
+    assert code.index("exit 11") < code.index("Register-ScheduledTask")
+
+
+def test_from_the_app_the_ending_says_what_the_person_needs_to_know():
+    code = _code(INSTALL)
+    end = code[code.rindex("if ($FromApp) {") :]
+    assert "if ($KeptServerBooks) { $code += 2 }" in end
+    assert "if ($public) { $code += 4 }" in end
+    assert end.rstrip().endswith("exit $code\n}")
+    assert "$KeptServerBooks = $false" in code
+    kept = code[code.index("leaving them as-is") :]
+    assert "$KeptServerBooks = $true" in kept[:120]
+    # the codes the app reads are the ones the header lists
+    header = INSTALL.read_text(encoding="utf-8").split("#Requires")[0]
+    for n in ("0", "2", "4", "6", "10", "11", "12", "13", "1"):
+        assert re.search(rf"^#\s+{n}  ", header, re.M), n
+    from app.services import office_serving
+
+    assert office_serving.KEPT_SERVER_BOOKS == 2 and office_serving.PUBLIC_NETWORK == 4
+    assert set(office_serving._FAILURES) == {10, 11, 12, 13}
+
+
+def test_the_log_is_kept_only_from_the_app_and_never_stops_the_set_up():
+    code = _code(INSTALL)
+    assert code.count("Start-Transcript") == 1
+    line = next(ln for ln in code.splitlines() if "Start-Transcript" in ln)
+    assert line.strip().startswith("try {") and "catch { }" in line
+    assert 'Join-Path $DataDir "serveredition-install.log"' in line
+    before = code[: code.index("Start-Transcript")]
+    assert before.rstrip().endswith("if ($FromApp) {\n    try {")
+    # the folder is there before the log is opened in it
+    assert before.index("New-Item -ItemType Directory -Force -Path $ServerData") > 0
+    from app.services import office_serving
+
+    assert office_serving.INSTALL_LOG.endswith(
+        "\\SlowBooksPro\\serveredition-install.log"
+    )
+
+
+def test_no_prompt_and_nothing_a_locked_down_powershell_refuses():
+    # the app starts them with no window: nothing may wait for a key, and
+    # nothing beyond the core language (a policy that holds unsigned scripts
+    # to it refuses .NET types, Add-Type and the like)
+    for path in (INSTALL, UNINSTALL):
+        code = _code(path)
+        for word in ("Read-Host", "Get-Credential", "pause", "PromptForChoice"):
+            assert not re.search(rf"\b{word}\b", code, re.I), (path.name, word)
+        assert "Add-Type" not in code and "New-Object" not in code
+        types = set(re.findall(r"\[([A-Za-z.]+)\]", code))
+        assert types <= {"int", "string", "switch", "TimeSpan"}, (path.name, types)
+
+
+def test_the_uninstall_says_when_the_task_is_still_there():
+    code = _code(UNINSTALL)
+    end = code[code.index("if ($FromApp) {") :]
+    assert 'if (Get-ScheduledTask -TaskName "SlowBooksProServer") { exit 14 }' in end
+    assert "exit 0" in end
+    # after the task and the rule are removed
+    assert code.index("schtasks /Delete") < code.index("if ($FromApp) {")
+    assert code.index("netsh advfirewall firewall delete rule") < code.index("exit 14")
+    # by hand its closing lines are still written
+    assert "Server Edition task + firewall rule removed." in code
+    assert "Your books are untouched at" in code
+
+
+# --- what is carried from the desktop data folder to the server's ------------
+
+
+def _block(text, start, end):
+    begin = text.index(start)
+    return text[begin : text.index(end, begin)]
+
+
+def _carried(block):
+    """The names a block of the script carries: its one `foreach ($name in
+    ...)` list, and whether the root company files and the .env go too."""
+    listed = re.search(r"foreach \(\$name in ([^)]+)\)", block)
+    assert listed, "the block names what it carries in one list"
+    names = re.findall(r'"([^"]+)"', listed.group(1))
+    assert names and "," not in "".join(names)
+    return names
+
+
+def _desktop_copy_block():
+    return _block(
+        INSTALL.read_text(encoding="utf-8"),
+        'Write-Host ">> Copying your desktop books',
+        "} elseif (Test-HasBooks $ServerData)",
+    )
+
+
+def _old_layout_move_block():
+    return _block(
+        INSTALL.read_text(encoding="utf-8"),
+        'Write-Host ">> Moving the books from',
+        "# Bring existing desktop-mode books along",
+    )
+
+
+def test_the_firm_profile_is_carried_with_the_books():
+    from app.services import firm_store
+
+    firm_files = {
+        firm_store.FILE_NAME,
+        firm_store.PREVIOUS_FILE_NAME,
+        firm_store.AUDIT_FILE_NAME,
+    }
+    copied = _carried(_desktop_copy_block())
+    assert firm_files <= set(copied), copied
+    assert {"companies", "companies.json", "uploads", "backups"} <= set(copied)
+    # the 2.31.2 layout's move takes them too
+    assert firm_files <= set(_carried(_old_layout_move_block()))
+    # locks, the window's own files and the desktop's notes stay behind
+    from app.services import office_serving, startup_progress
+
+    for stays in (
+        firm_store.LOCK_FILE_NAME,
+        office_serving.MARKER_NAME,
+        startup_progress.FILENAME,
+        "webview",
+        "local-templates",
+    ):
+        assert stays not in copied, stays
+
+
+def test_every_data_folder_file_is_decided_in_the_script():
+    # a file the app keeps in the data folder is named in the script, under
+    # what goes to the server or under what stays
+    import desktop_launcher
+    from app.services import (
+        firm_store,
+        local_templates,
+        office_serving,
+        startup_progress,
+        switchboard_link,
+    )
+
+    text = INSTALL.read_text(encoding="utf-8")
+    for name in (
+        firm_store.FILE_NAME,
+        firm_store.PREVIOUS_FILE_NAME,
+        firm_store.AUDIT_FILE_NAME,
+        firm_store.LOCK_FILE_NAME,
+        firm_store.REMOVED_PREFIX,
+        office_serving.MARKER_NAME,
+        startup_progress.FILENAME,
+        local_templates.DATA_SUBFOLDER,
+        switchboard_link.LINK_FILE.rsplit(".", 1)[0],
+        desktop_launcher.TEXT_SIZE_FILE,
+        desktop_launcher.WINDOW_GEOMETRY_FILE,
+        desktop_launcher.APP_LOCK_FILE,
+        "launcher.log",
+        "connect-urls.txt",
+        "webview",
+        "viewer",
+        ".keyring",
+    ):
+        assert name in text, name
+
+
+def test_a_data_folder_carried_by_the_scripts_list_signs_the_firm_in(
+    tmp_path, monkeypatch
+):
+    import shutil
+
+    from fastapi.testclient import TestClient
+
+    import app.database as db_module
+    from app.main import app
+    from app.services import firm_store, firm_users, served_companies
+    from tests import firm_1961
+
+    block = _desktop_copy_block()
+    names = _carried(block)
+    assert "Get-ChildItem -Path $DesktopData -Filter *.db -File" in block
+    desk = tmp_path / "data"
+    desk.mkdir()
+    with firm_1961.host(desk, monkeypatch) as install:
+        # the firm's log and the kept previous copy are there to be carried
+        assert firm_store.audit_path().is_file()
+        carried = tmp_path / "carried"
+        carried.mkdir()
+        for name in names:
+            src = desk / name
+            if src.is_dir():
+                shutil.copytree(src, carried / name)
+            elif src.exists():
+                shutil.copy2(src, carried / name)
+        for src in desk.glob("*.db"):
+            shutil.copy2(src, carried / src.name)
+        # the server's data folder holds what was carried and nothing else
+        db_module.forget_company_engines()
+        db_module.engine.dispose()
+        for left in list(desk.iterdir()):
+            shutil.rmtree(left) if left.is_dir() else left.unlink()
+        for src in list(carried.iterdir()):
+            shutil.move(str(src), str(desk / src.name))
+        firm_store.forget_cache()
+        firm_users.forget_grants()
+        served_companies._manifest_cache.update(stamp=None, rows=[])
+
+        client = TestClient(app)
+        status = client.get("/api/auth/status").json()
+        assert not status.get("companies"), status
+        r = client.post(
+            "/api/auth/firm/login",
+            json={"username": "lee", "password": install.passwords["lee"]},
+        )
+        assert r.status_code == 200, r.text
+        r = client.post("/api/auth/company", json={"file": install.files[1]})
+        assert r.status_code == 200, r.text
+        assert client.get("/api/customers").status_code == 200
+        assert firm_store.audit_lines(), "the firm's log came along"

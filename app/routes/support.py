@@ -5,8 +5,12 @@
 #                                launcher.log, and the company's own reply-to.
 #                                Any signed-in role may call it; it reads and
 #                                never writes, and makes NO outbound call.
+#                                The log tail goes to an administrator signed
+#                                in themselves only: the server's log holds
+#                                every user's requests, not just the reader's.
 # POST /api/support/reveal-log   native desktop only: open the log's folder in
-#                                Finder / Explorer. 404 elsewhere.
+#                                Finder / Explorer. 404 elsewhere, and 403 to
+#                                anyone who is not given the log tail.
 #
 # The form itself opens the user's mail client (a mailto: link) — the app
 # sends nothing. See docs/support.md.
@@ -15,13 +19,14 @@
 import subprocess
 import sys
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app import __version__
 from app.database import get_db
 from app.models.contacts import Customer, Vendor
 from app.models.payroll import Employee
+from app.routes._roles import is_admin
 from app.services import local_templates, settings_service, support_diagnostics
 from app.services.company_service import data_dir
 from app.services.pdf_service import TEMPLATE_DIR
@@ -51,8 +56,25 @@ def _company_names(db: Session) -> list[str]:
     return [n for n in names if n]
 
 
+def _reads_the_log(request: Request) -> bool:
+    """Whether this reader is given the log, as the tail in a support request
+    or as the file (Reveal log file): an administrator signed in themselves.
+    The log is the whole server's, so on an install with several users it
+    holds other people's request paths and search words; no other role reads
+    it, and an API token never does, whatever role it carries."""
+    if getattr(getattr(request, "state", None), "token_principal", None):
+        return False
+    return is_admin(request)
+
+
+NOT_FOR_THIS_READER = (
+    "The server's log is included only when an administrator sends the "
+    "request. Describe what happened above, or ask an administrator to send it."
+)
+
+
 @router.get("/diagnostics")
-def diagnostics(db: Session = Depends(get_db)):
+def diagnostics(request: Request, db: Session = Depends(get_db)):
     """The environment block and redacted log tail the support form places in
     the email. Read-only; never 500s on a missing log (empty tail, flagged)."""
     platform_name = support_diagnostics.detect_platform()
@@ -68,7 +90,11 @@ def diagnostics(db: Session = Depends(get_db)):
     if local_line:
         env_block += "\n" + local_line
 
-    raw_tail, available = support_diagnostics.read_log_tail(_log_path())
+    may_read = _reads_the_log(request)
+    if may_read:
+        raw_tail, available = support_diagnostics.read_log_tail(_log_path())
+    else:
+        raw_tail, available = "", False
     log_tail = (
         support_diagnostics.redact(raw_tail, _company_names(db)) if available else ""
     )
@@ -83,11 +109,16 @@ def diagnostics(db: Session = Depends(get_db)):
         "python": python,
         "deployment": deployment,
         "is_native": support_diagnostics.is_native(),
+        "can_reveal_log": support_diagnostics.is_native() and may_read,
         "reply_to": reply_to,
         "environment": env_block,
         "log_tail": log_tail,
         "log_available": available,
-        "log_note": "" if available else _no_log_note(deployment),
+        "log_note": (
+            ""
+            if available
+            else (_no_log_note(deployment) if may_read else NOT_FOR_THIS_READER)
+        ),
         "local_templates": local,
     }
 
@@ -106,12 +137,19 @@ def _no_log_note(deployment: str) -> str:
 
 
 @router.post("/reveal-log")
-def reveal_log():
+def reveal_log(request: Request):
     """Open the log file's folder in the platform file manager. Native desktop
     only — a browser, Server Edition or self-managed client has no local folder to
-    open, so the route is a 404 there (and the form hides the button)."""
+    open, so the route is a 404 there. Only for a reader who is given the log
+    tail (_reads_the_log). The form shows the button where both hold
+    (can_reveal_log)."""
     if not support_diagnostics.is_native():
         raise HTTPException(status_code=404, detail="Not available on this install.")
+    if not _reads_the_log(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Only an administrator who is signed in can open the log file.",
+        )
 
     path = _log_path()
     if not path.exists():

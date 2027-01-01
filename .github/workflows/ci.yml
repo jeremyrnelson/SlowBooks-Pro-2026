@@ -927,7 +927,32 @@ jobs:
           # step of test_migration_bank_feed_documents.py
           # 660 with the PostgreSQL step of
           # test_migration_whole_quantities_1885.py (#1885)
-          MAX_SKIPS: "660"
+          # 661 with the PDF test of
+          # test_certified_payroll_token_download_1897.py, which skips where
+          # WeasyPrint's native stack is absent (#1897)
+          # 662 with the test of test_report_columns_1907.py that makes the
+          # grid PDF (#1907)
+          # 664 with the browser modules test_browser_deposit_sort_1908.py
+          # and test_browser_invoice_dates_1909.py
+          # 665 with the PostgreSQL step of test_deposit_order_1908.py (#1908)
+          # 666 with the PostgreSQL case of
+          # test_starting_quantity_counts_2341.py
+          # 667 with the one-thread reading in test_ocr_integration.py, which
+          # skips where Tesseract is not installed (#1952)
+          # 668 with the PostgreSQL case of test_one_at_a_time.py (#1956)
+          # 672 with emailed pay stubs (#1950): the browser module
+          # test_browser_email_stubs_1950.py, the PostgreSQL step of
+          # test_migration_emailed_pay_stubs_1950.py, and the two tests of
+          # test_email_stubs_1950.py that lock a real stub PDF
+          # 676 with what 2.34.6 brought:
+          # two for the PostgreSQL step of
+          # test_migration_w2_box12_amounts_1924.py and the test of
+          # test_w2_box12_tt_1924.py that makes the W-2 and W-3 PDFs (#1924)
+          # and two for the browser modules test_browser_firm_1961.py and
+          # test_browser_company_template_1961.py (#1961)
+          # 677 with the browser module test_browser_auto_update_1991.py
+          # (#1991)
+          MAX_SKIPS: "677"
         run: |
           total=0
           for f in shards/*/skips.txt; do

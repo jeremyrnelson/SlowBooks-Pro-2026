@@ -20,7 +20,7 @@ from app.services.payroll_documents import employer_block
 from app.services.request_utils import content_disposition, file_name
 from app.services.tax_forms.form_940 import compute_940, generate_940_pdf
 from app.services.tax_forms.form_941 import compute_941, generate_941_pdf
-from app.services.w2_box12 import box12_opening_notes
+from app.services.w2_box12 import box12_opening_notes, box12_overtime_notes
 from app.services.tax_forms.w2_w3 import (
     compute_w2,
     local_opening_notes,
@@ -88,7 +88,8 @@ def generate_w2_form(
         }
         for line in w2_state_lines(db, year, emp_id)
     ]
-    # boxes 12 and 13 (#1728); neither key is here for an employee with none
+    # boxes 12 and 13 (#1728); neither key is here for an employee with none.
+    # Box 12 has the amount entered under code TT too (#1924).
     if data.get("box12"):
         w2_data["box_12"] = [
             {"code": line["code"], "amount": str(line["amount"])}
@@ -121,6 +122,8 @@ def generate_w2_form(
     warnings = missing_work_state(db, year, employee_id=emp_id)
     warnings += local_opening_notes(db, year, emp_id)
     warnings += box12_opening_notes(db, year, emp_id)
+    # overtime hours and no amount for box 12 code TT (#1924)
+    warnings += box12_overtime_notes(db, year, emp_id)
     if warnings:
         w2_data["warnings"] = warnings
 
@@ -179,6 +182,11 @@ def generate_form_940(
     it (null, "0.00" and "0" when the state has none that year, #810), and
     `total_futa_tax_after_adjustments` is line 12.
 
+    `box_2` is line 8: line 7 (`box_1`) times 0.006, rounded once (#1925).
+    `futa_tax_accrued` is what the year's paychecks and opening balances
+    accrued, each paycheck's tax rounded to the cent, which is the sum the
+    books' FUTA payable account has; it can be a few cents from line 8.
+
     `line_4_exempt_payments`, `line_5_over_wage_base` and `line_6_subtotal`
     are lines 4, 5 and 6; `exempt_payments` is lines 4 and 5 together.
     `line_4_boxes` lists the boxes to check, 4a to 4e, each with its amount
@@ -187,12 +195,13 @@ def generate_form_940(
     exempt pay in it cannot be told apart."""
     # Thin wrapper over compute_940 — the same service the /pdf endpoint uses.
     # It applies the $7,000 per-employee FUTA wage base across the year's pay
-    # stubs in a single pass and reports the actual withheld FUTA tax.
+    # stubs in a single pass; line 8 is line 7 times 0.006 (#1925).
     data = compute_940(db, year)
     company = employer_block(db)
     form_940_data = {
         "box_1": str(data["futa_taxable_wages"]),  # Wages subject to FUTA
         "box_2": str(data["total_futa_tax"]),  # FUTA tax for the year
+        "futa_tax_accrued": str(data["futa_tax_accrued"]),
         "total_payments": str(data["total_payments"]),
         "exempt_payments": str(data["exempt_payments"]),
         "line_4_exempt_payments": str(data["line_4_exempt_payments"]),

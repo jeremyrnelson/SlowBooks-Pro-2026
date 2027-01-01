@@ -315,6 +315,9 @@ const InvoicesPage = {
                 id: 'inv-status-filter',
                 options: [['draft', 'Draft'], ['open', 'Open'], ['sent', 'Sent'], ['partial', 'Partial'], ['paid', 'Paid'], ['void', 'Void']],
             },
+            // From and To (#1909): the invoices dated in the range, which
+            // Print all follows as it follows the status filter
+            dates: { key: 'date' },
             empty: Terms.text(`<p>No invoices yet.</p>
                 <button class="btn btn-primary" onclick="InvoicesPage.showForm()" style="margin-top:10px;">+ Create your first invoice</button>`),
             // Every column but Actions sorts (#650); until a heading is
@@ -351,7 +354,8 @@ const InvoicesPage = {
         });
     },
 
-    // Print all (#1007): every invoice the list holds, as filtered and in
+    // Print all (#1007): every invoice the list holds, as filtered (its
+    // status, and its From and To dates, #1909) and in
     // the order it is sorted, across all its pages (#1647), in one print
     // preview, each on a page of its own. The same window.open as one
     // invoice's Print, so the desktop app opens its print window (#823).
@@ -360,11 +364,25 @@ const InvoicesPage = {
     // run's PDF, about 19 seconds for 200 and a minute and a half for
     // 1,000); a longer list is offered in consecutive parts.
     async printAll() {
-        const ids = (await ListView.whole('inv-list')).map(inv => inv.id).filter(Boolean);
+        let rows = await ListView.whole('inv-list');
+        // A range of dates (#1909) prints without its void invoices,
+        // unless the status filter asks for them; with no dates set the
+        // list prints as it always has.
+        const on = ListView.chosen('inv-list');
+        let voids = 0;
+        if ((on.from || on.to) && !on.filter) {
+            const held = rows.length;
+            rows = rows.filter(inv => inv.status !== 'void');
+            voids = held - rows.length;
+        }
+        const ids = rows.map(inv => inv.id).filter(Boolean);
+        const leftOut = voids
+            ? `${Number(voids).toLocaleString('en-US')} void ${T(voids === 1 ? 'invoice' : 'invoices')} in the range ${voids === 1 ? 'was' : 'were'} left out. Choose Void in the status filter to print ${voids === 1 ? 'it' : 'them'}.` : '';
         if (!ids.length) {
-            toast(`No ${T('invoices')} in the list to print.`, 'error');
+            toast(leftOut || `No ${T('invoices')} in the list to print.`, 'error');
             return;
         }
+        if (leftOut) toast(leftOut);
         const max = InvoicesPage.PRINT_ALL_MAX;
         if (ids.length <= max) {
             InvoicesPage.printPart(ids);
@@ -878,8 +896,8 @@ const InvoicesPage = {
                 </div>
                 <details style="margin-top:4px;" open>
                     <summary style="cursor:pointer; font-size:12px; font-weight:600;">Preview — this is what will be sent</summary>
-                    <div id="email-preview" style="border:1px solid var(--border); border-radius:4px; padding:10px; margin-top:6px; max-height:260px; overflow:auto; background:#fff; color:#333;">
-                        <em>Loading…</em>
+                    <div id="email-preview" style="border:1px solid var(--border); border-radius:4px; margin-top:6px; background:#fff; color:#333;">
+                        <em style="display:block; padding:10px;">Loading…</em>
                     </div>
                 </details>
                 <div class="form-actions">
@@ -912,10 +930,30 @@ const InvoicesPage = {
                 message: form.message.value || null,
             }, { readOnly: true });
             if (fillSubject && !form.subject.value) form.subject.value = out.subject;
-            if (target) target.innerHTML = out.html_body;
+            if (target) InvoicesPage.showEmailPreview(target, out.html_body);
         } catch (err) {
-            if (target) target.textContent = `Preview unavailable: ${err.message}`;
+            if (target) {
+                target.textContent = `Preview unavailable: ${err.message}`;
+                target.style.padding = '10px';
+            }
         }
+    },
+
+    // The email is someone's saved template, so it is drawn in a frame that
+    // runs nothing and reaches nothing in the app: a sandboxed frame, as the
+    // template preview in Settings is. It is never written into this page.
+    showEmailPreview(target, html) {
+        let frame = target.querySelector('iframe');
+        if (!frame) {
+            frame = document.createElement('iframe');
+            frame.setAttribute('sandbox', '');
+            frame.title = 'Email preview';
+            frame.style.cssText = 'display:block; width:100%; height:260px; border:0; background:#fff;';
+            target.textContent = '';
+            target.style.padding = '0';
+            target.appendChild(frame);
+        }
+        drawEmailPreview(frame, html);
     },
 
     async sendEmail(e, id, noun = T('Invoice')) {
@@ -1007,6 +1045,8 @@ const InvoicesPage = {
         // opened from a job (Bill job costs, #1206): the job is chosen
         if (!id && opts && opts.jobId) inv.job_id = opts.jobId;
         if (id) inv = await API.get(`/invoices/${id}`);
+        // the version the form was opened with: a save after someone else changed it is refused (#1949)
+        InvoicesPage._openedVersion = (inv && inv.version) || null;
         if (id) await ItemQuickAdd.hold(items, inv.lines);  // an item made inactive since stays on its line
         // Bill job costs (#1206): what the Job costs to bill panel starts with
         InvoicesPage._jobCosts = [];
@@ -1739,10 +1779,10 @@ const InvoicesPage = {
                 await API.put('/invoices/' + id, {
                     notes: form.notes.value || null,
                     no_online_payment: form.no_online_payment ? form.no_online_payment.checked : false,
-                });
+                }, { version: InvoicesPage._openedVersion });
                 toastPosted(InvoicesPage.savedToast(true, form));
                 App.refresh();
-            } catch (err) { toast(err.message, 'error'); }
+            } catch (err) { if (err.alreadySaid) return; toast(err.message, 'error'); }
             return;
         }
         const lines = [];
@@ -1812,7 +1852,7 @@ const InvoicesPage = {
                 const body = { ...data, ...flags };
                 // a new invoice carries the files attached before its first save (#881)
                 if (!id) body.pending_attachments = PendingFiles.ids();
-                return id ? API.put(`/invoices/${id}`, body) : API.post('/invoices', body);
+                return id ? API.put(`/invoices/${id}`, body, { version: InvoicesPage._openedVersion }) : API.post('/invoices', body);
             }, { ...zero, ...(InvoicesPage._overLimitOk ? { allow_over_credit_limit: true } : {}) });
             if (!saved) return; // $0.00 and the user said no: the form stays open
             if (!id) PendingFiles.saved();
@@ -1828,7 +1868,7 @@ const InvoicesPage = {
                 });
             }
             else App.refresh();
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { if (err.alreadySaid) return; toast(err.message, 'error'); }
     },
 
     // The customer's credit limit, as a warning the user can pass: an invoice

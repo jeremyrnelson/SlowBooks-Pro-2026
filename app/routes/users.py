@@ -17,8 +17,16 @@ from app.schemas.common import StrictModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.users import ROLE_ACCOUNTANT, ROLE_ADMIN, VALID_ROLES, User
-from app.services import oidc
+from app.models.users import (
+    ROLE_ACCOUNTANT,
+    ROLE_ADMIN,
+    ROLE_BOOKKEEPER,
+    ROLE_READONLY,
+    VALID_ROLES,
+    User,
+)
+from app.services.donor_privacy import READONLY_ONLY
+from app.services import firm_store, firm_users, oidc
 from app.services.auth import MIN_PASSWORD_LEN, hash_password, one_time_password
 
 
@@ -44,6 +52,24 @@ def _require_admin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Admin role required")
 
 
+# Can run payroll (#2010): the box an API token has had since #755, on a
+# person's sign-in. A Bookkeeper's only.
+BOOKKEEPER_ONLY = (
+    "Can run payroll is for a Bookkeeper's sign-in: an Administrator already "
+    "runs payroll, and an Accountant's or a Read-only sign-in cannot be "
+    "given it."
+)
+NOT_YOUR_OWN = (
+    "You cannot give your own sign-in Can run payroll; another administrator can."
+)
+
+
+def _is_own_row(request: Request, user: User) -> bool:
+    from app.services.auth import SESSION_USER_ID_KEY
+
+    return request.session.get(SESSION_USER_ID_KEY) == user.id
+
+
 def _user_out(u: User) -> dict:
     return {
         "id": u.id,
@@ -59,6 +85,11 @@ def _user_out(u: User) -> dict:
         "expires_on": u.expires_on.isoformat() if u.expires_on else None,
         "ended": bool(u.expires_on and date.today() > u.expires_on),
         "must_change_password": bool(u.must_change_password),
+        # Hide donor identity (#1969): what the gate honors, so a Read-only
+        # user's only
+        "hide_donor_identity": bool(u.role == ROLE_READONLY and u.hide_donor_identity),
+        # Can run payroll (#2010): what the gate honors, so a Bookkeeper's only
+        "allow_payroll": bool(u.role == ROLE_BOOKKEEPER and u.allow_payroll),
     }
 
 
@@ -74,11 +105,29 @@ def _other_active_admin_exists(db: Session, user: User) -> bool:
     return others.count() > 0
 
 
+def _another_admin_of_a_firm_company(db: Session, user: User) -> bool:
+    return (
+        db.query(User)
+        .filter(
+            User.auth_source.in_(("local", firm_users.FIRM)),
+            User.role == ROLE_ADMIN,
+            User.is_active,
+            User.id != user.id,
+        )
+        .count()
+        > 0
+    )
+
+
 class UserCreate(StrictModel):
     username: str = Field(..., min_length=3, max_length=50)
     display_name: str = Field("", max_length=200)
     password: str = Field(..., min_length=1, max_length=512)
     role: str = Field(...)
+    # Hide donor identity (#1969): a Read-only user only
+    hide_donor_identity: bool = False
+    # Can run payroll (#2010): a Bookkeeper only
+    allow_payroll: bool = False
 
 
 class UserUpdate(StrictModel):
@@ -88,6 +137,11 @@ class UserUpdate(StrictModel):
     password: Optional[str] = Field(None, max_length=512)
     # the day a sign-in ends (#345); sent as null, it no longer ends
     expires_on: Optional[date] = None
+    # Hide donor identity (#1969): a Read-only user only
+    hide_donor_identity: Optional[bool] = None
+    # Can run payroll (#2010): a Bookkeeper only; cleared when the role
+    # changes to another
+    allow_payroll: Optional[bool] = None
 
 
 class InvitePayload(StrictModel):
@@ -125,15 +179,128 @@ def create_user(payload: UserCreate, request: Request, db: Session = Depends(get
         )
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=409, detail="Username already exists")
+    if payload.hide_donor_identity and payload.role != ROLE_READONLY:
+        raise HTTPException(status_code=400, detail=READONLY_ONLY)
+    if payload.allow_payroll and payload.role != ROLE_BOOKKEEPER:
+        raise HTTPException(status_code=400, detail=BOOKKEEPER_ONLY)
+    if _a_firm_persons_username(username):
+        # A local user under a firm person's username would keep that
+        # person from ever being added to this company. The firm's own
+        # staff are told why; a company's own administrator is told only
+        # that the name cannot be used, not who is in the firm.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                FIRM_USERNAME_TAKEN
+                if _firm_person_asking(request)
+                else USERNAME_NOT_AVAILABLE
+            ),
+        )
     user = User(
         username=username,
         display_name=payload.display_name.strip() or username.title(),
         password_hash=hash_password(payload.password),
         role=payload.role,
         is_active=True,
+        hide_donor_identity=payload.hide_donor_identity,
+        allow_payroll=payload.allow_payroll,
     )
     db.add(user)
     db.commit()
+    return _user_out(user)
+
+
+# ---------------------------------------------------------------------------
+# Firm staff in this company (#1961). A company on an install with a firm
+# profile starts with the firm's staff in it; an administrator of the
+# company changes a person's role here or takes them out with the routes
+# above, and adds a person who joined the firm later with these. Only the
+# firm's own staff are told who is in the firm: a company's own
+# administrator (a client's) sees the people in their company and no more.
+# ---------------------------------------------------------------------------
+
+FIRM_USERNAME_TAKEN = (
+    "That username is one of the firm's staff. Add them under Firm staff "
+    "in this company instead."
+)
+NOT_A_FIRM_COMPANY = "This company does not belong to a firm profile on this install."
+FIRM_STAFF_ONLY = "Only the firm's own staff add firm staff to a company."
+NOT_IN_THE_FIRM = "No such person in the firm, or their sign-in is off."
+
+
+USERNAME_NOT_AVAILABLE = "That username cannot be used in this company. Choose another."
+
+
+def _a_firm_persons_username(username: str) -> bool:
+    try:
+        return firm_store.person(username) is not None
+    except firm_store.FirmError:
+        return False  # a firm profile that cannot be read refuses nothing here
+
+
+def _firm_person_asking(request: Request) -> str | None:
+    return firm_users.identity(request.session)
+
+
+def _firm_admin_of_this_company(request: Request, db: Session) -> None:
+    _require_admin(request)
+    if not firm_store.exists() or not firm_users.belongs(db):
+        raise HTTPException(status_code=409, detail=NOT_A_FIRM_COMPANY)
+    if _firm_person_asking(request) is None:
+        raise HTTPException(status_code=403, detail=FIRM_STAFF_ONLY)
+
+
+@router.get("/firm-staff")
+def firm_staff_not_here(request: Request, db: Session = Depends(get_db)):
+    """The firm's people who are not in this company yet (their sign-in on
+    in the firm, no row here), for its Users page to offer. For one of the
+    firm's staff who is an administrator of this company."""
+    _firm_admin_of_this_company(request, db)
+    here = {name for (name,) in db.query(User.username).all()}
+    return [
+        {
+            "username": username,
+            "display_name": record.get("display_name") or "",
+            "role": record.get("role") or "",
+        }
+        for username, record in firm_store.active_people()
+        if username not in here
+    ]
+
+
+class FirmUserAdd(StrictModel):
+    username: str = Field(..., min_length=1, max_length=100)
+    # left out, the role the firm gave them
+    role: Optional[str] = None
+
+
+@router.post("/firm", status_code=201)
+def add_firm_user(
+    payload: FirmUserAdd, request: Request, db: Session = Depends(get_db)
+):
+    """Put one of the firm's people in this company, with a role here. The
+    row has no password: they sign in with the firm's sign-in."""
+    _firm_admin_of_this_company(request, db)
+    username = firm_store.clean_username(payload.username)
+    record = firm_store.person(username)
+    if record is None or not record.get("is_active"):
+        raise HTTPException(status_code=404, detail=NOT_IN_THE_FIRM)
+    role = payload.role or record.get("role")
+    if role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail="Invalid role")
+    if db.query(User).filter(User.username == username).first():
+        raise HTTPException(status_code=409, detail="Username already exists")
+    user = User(
+        username=username,
+        display_name=record.get("display_name") or username.title(),
+        password_hash=firm_users.NO_PASSWORD,
+        auth_source=firm_users.FIRM,
+        role=role,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    firm_users.forget_grants()
     return _user_out(user)
 
 
@@ -148,6 +315,10 @@ def update_user(
 
     if user.auth_source == "oidc" and payload.password is not None:
         raise HTTPException(409, "Password managed by your identity provider")
+    if user.auth_source == firm_users.FIRM and payload.password is not None:
+        # a firm person's password is the firm directory's (#1961): a row
+        # in a company never carries one
+        raise HTTPException(409, firm_users.PASSWORD_REFUSAL)
     if user.auth_source == "oidc" and payload.role is not None:
         raise HTTPException(409, "Role managed by your identity provider")
     demoting = payload.role is not None and payload.role != ROLE_ADMIN
@@ -170,11 +341,44 @@ def update_user(
             status_code=409,
             detail="Cannot remove the last active admin",
         )
+    if (
+        user.role == ROLE_ADMIN
+        and user.is_active
+        and user.auth_source == firm_users.FIRM
+        and (demoting or deactivating)
+        and not _another_admin_of_a_firm_company(db, user)
+    ):
+        # a firm's company (#1961) keeps an administrator too: a firm
+        # person's row or a sign-in of the company's own
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot remove the last active admin",
+        )
 
     if payload.role is not None:
         if payload.role not in VALID_ROLES:
             raise HTTPException(status_code=400, detail="Invalid role")
         user.role = payload.role
+    if payload.hide_donor_identity is not None:
+        if payload.hide_donor_identity and user.role != ROLE_READONLY:
+            raise HTTPException(status_code=400, detail=READONLY_ONLY)
+        user.hide_donor_identity = payload.hide_donor_identity
+    elif user.role != ROLE_READONLY:
+        # the box does not follow a user to another role
+        user.hide_donor_identity = False
+    if payload.allow_payroll:
+        if user.role != ROLE_BOOKKEEPER:
+            raise HTTPException(status_code=400, detail=BOOKKEEPER_ONLY)
+        # an administrator stepping down to Bookkeeper does not hand
+        # themselves payroll on the way
+        if _is_own_row(request, user):
+            raise HTTPException(status_code=403, detail=NOT_YOUR_OWN)
+        user.allow_payroll = True
+    elif payload.allow_payroll is False or user.role != ROLE_BOOKKEEPER:
+        # cleared when asked, and when the role is no longer Bookkeeper: the
+        # box does not follow a user to another role, or come back with it.
+        # No sign-in is ended by the box: the gate reads it on each request.
+        user.allow_payroll = False
     if payload.display_name is not None:
         user.display_name = payload.display_name.strip()
     if payload.is_active is not None:
@@ -201,6 +405,9 @@ def update_user(
 
         bump_session_version(user)
     db.commit()
+    if user.auth_source == firm_users.FIRM:
+        # the list of companies this person is offered is worked out again
+        firm_users.forget_grants()
     # an administrator removed, demoted or reset no longer unlocks the
     # company file (#290); a reset one is wrapped again once they set a
     # password of their own
@@ -237,6 +444,16 @@ def invite_user(
         )
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=409, detail="Username already exists")
+    if _a_firm_persons_username(username):
+        # as in create_user: never a local user under a firm person's name
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                FIRM_USERNAME_TAKEN
+                if _firm_person_asking(request)
+                else USERNAME_NOT_AVAILABLE
+            ),
+        )
     one_time = one_time_password()
     user = User(
         username=username,

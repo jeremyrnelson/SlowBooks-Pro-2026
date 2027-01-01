@@ -34,9 +34,10 @@ logger = logging.getLogger(__name__)
 # `tesseract --list-langs` reports; never user input, so no injection surface.
 ALLOWED_LANGS = {"eng", "spa", "fra", "deu", "por", "ita", "nld"}
 
-# Intake bucket policy (spec §5.3): scans expire after 24h; hard caps protect
-# against a forgotten client filling the company's database.
-INTAKE_TTL_HOURS = 24
+# Intake bucket policy (spec §5.3): scans expire after 72h, so a receipt
+# scanned on a Friday evening is still there on Monday morning; hard caps
+# protect against a forgotten client filling the company's database.
+INTAKE_TTL_HOURS = 72
 INTAKE_MAX_FILES = 500
 INTAKE_MAX_BYTES = 1024**3  # 1 GB
 
@@ -174,6 +175,18 @@ def ocr_language() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
+def tesseract_env() -> dict[str, str]:
+    """The environment every OCR run starts Tesseract with: one thread.
+
+    Tesseract is built with OpenMP and starts a thread per core. Several runs
+    at once then fight over the same cores, and on a small server three
+    receipts could each pass OCR_TIMEOUT_SECONDS. Its own FAQ gives one
+    thread as the way to run several at once, and one receipt alone reads no
+    slower. Not a setting: more threads gain nothing on a page this size.
+    """
+    return {**os.environ, "OMP_THREAD_LIMIT": "1"}
+
+
 def ocr_image_bytes(data: bytes, lang: Optional[str] = None) -> str:
     """OCR raw image bytes via `tesseract stdin stdout`.
 
@@ -191,6 +204,7 @@ def ocr_image_bytes(data: bytes, lang: Optional[str] = None) -> str:
             input=data,
             capture_output=True,
             timeout=OCR_TIMEOUT_SECONDS,
+            env=tesseract_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise OCRRuntimeError(
@@ -226,6 +240,7 @@ def ocr_image_words(data: bytes, lang: Optional[str] = None):
             input=data,
             capture_output=True,
             timeout=OCR_TIMEOUT_SECONDS,
+            env=tesseract_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise OCRRuntimeError(
@@ -298,6 +313,11 @@ def _parse_tesseract_tsv(tsv: str):
     return "\n".join(lines), words
 
 
+# The most a small page image is enlarged by before reading (an image 113
+# pixels tall or more gets the factor it always did).
+MAX_UPSCALE_FACTOR = 16
+
+
 def preprocess_page(data: bytes):
     """Full-page enhancement before tesseract: grayscale -> upscale toward
     ~1800px height -> autocontrast -> binarize. Returns (png_bytes, factor)
@@ -309,24 +329,36 @@ def preprocess_page(data: bytes):
     platform-native engines handle photographic input themselves. Falls
     back to the raw bytes on any decode problem (tesseract then reports
     its own error).
+
+    An image with more pixels than upload_limits.MAX_IMAGE_PIXELS is not
+    decoded and not handed on: OCRRuntimeError says so. The enlargement is
+    held to MAX_UPSCALE_FACTOR and upload_limits.MAX_ENLARGED_PIXELS, so a
+    small or oddly shaped image is enlarged less, never refused.
     """
+    from app.services import upload_limits
+
     try:
         import io as _io
 
         from PIL import Image, ImageOps
 
-        img = Image.open(_io.BytesIO(data))
+        img = upload_limits.open_image(data, upload_limits.SCAN_IMAGE_FORMATS)
         img.load()
         img = ImageOps.exif_transpose(img).convert("L")
         factor = 1
         if img.height < 1800:
-            factor = max(1, round(1800 / img.height))
+            factor = upload_limits.enlargement(
+                img.width, img.height, round(1800 / img.height), MAX_UPSCALE_FACTOR
+            )
+        if factor > 1:
             img = img.resize((img.width * factor, img.height * factor), Image.LANCZOS)
         img = ImageOps.autocontrast(img, cutoff=1)
         img = img.point(lambda p: 255 if p > 140 else 0)
         out = _io.BytesIO()
         img.save(out, format="PNG")
         return out.getvalue(), factor
+    except upload_limits.ImageTooLarge as exc:
+        raise OCRRuntimeError(str(exc)) from exc
     except Exception:
         return data, 1
 
@@ -792,7 +824,7 @@ def extract_receipt(text: str) -> dict:
 # Intake bucket — pending scans awaiting attachment to a saved document.
 # Each is a row of the company's own stored files (kind receipt_scan),
 # addressed by a random 32-hex id until it is attached. They expire after
-# 24h and are evicted oldest-first past 500 scans / 1 GB. They used to be
+# 72h and are evicted oldest-first past 500 scans / 1 GB. They used to be
 # files in an intake folder every company on a desktop install shared: every
 # company's dashboard listed every company's pending receipts, and a backup
 # carried none of them.
@@ -814,12 +846,14 @@ def _age_hours(row: StoredFile, now: datetime) -> float:
     return (now - _aware(row.created_at)).total_seconds() / 3600
 
 
-def save_intake(db, data: bytes, original_filename: str, mime_type: str) -> str:
+def save_intake(
+    db, data: bytes, original_filename: str, mime_type: str, *, owner=None
+) -> str:
     """Store a scan; returns the intake id. Sweeps expired entries first.
     Commits."""
-    sweep_intake(db)
+    sweep_intake(db, incoming=len(data))
     intake_id = uuid4().hex
-    file_store.store(
+    row = file_store.store(
         db,
         KIND_RECEIPT_SCAN,
         data,
@@ -827,8 +861,19 @@ def save_intake(db, data: bytes, original_filename: str, mime_type: str) -> str:
         mime_type,
         token=intake_id,
     )
+    if owner is not None:
+        row.scan_owner = owner
+        row.scan_state = "waiting"
     db.commit()
     return intake_id
+
+
+def visible_intakes(db):
+    # Only the original unowned scans retain the old company-wide visibility.
+    return _pending(db).filter(
+        (StoredFile.scan_owner == db.info.get("scan_owner"))
+        | StoredFile.scan_owner.is_(None)
+    )
 
 
 def intake_file(db, intake_id: str) -> Optional[StoredFile]:
@@ -836,7 +881,7 @@ def intake_file(db, intake_id: str) -> Optional[StoredFile]:
     An expired one is deleted on the way (and committed)."""
     if not _INTAKE_ID_RE.fullmatch(intake_id or ""):
         return None
-    row = _pending(db).filter(StoredFile.token == intake_id).first()
+    row = visible_intakes(db).filter(StoredFile.token == intake_id).first()
     if row is None:
         return None
     if _age_hours(row, datetime.now(timezone.utc)) > INTAKE_TTL_HOURS:
@@ -868,25 +913,48 @@ def delete_intake(db, intake_id: str) -> None:
     """Discard a pending scan, bytes and all. Idempotent. Commits."""
     if not _INTAKE_ID_RE.fullmatch(intake_id or ""):
         return
-    for row in _pending(db).filter(StoredFile.token == intake_id).all():
+    for row in visible_intakes(db).filter(StoredFile.token == intake_id).all():
+        if row.scan_state in ("waiting", "scanning"):
+            continue
         db.delete(row)
     db.commit()
 
 
+def _result_merchant(row: StoredFile) -> Optional[str]:
+    if row.scan_state != "read" or not row.scan_result:
+        return None
+    try:
+        import json
+
+        data = json.loads(row.scan_result)
+        merchant = (data.get("merchant") or {}).get("value")
+        return str(merchant) if merchant else None
+    except Exception:
+        return None
+
+
 def list_intake(db) -> list[dict]:
     """Unexpired intake entries (newest first): {intake_id, original_filename,
-    created_at, age_hours}. The dashboard's "Receipts to Review" card."""
+    state, merchant, created_at, age_hours}. Used by Receipts to Review."""
+    from app.services import receipt_queue
+
     now = datetime.now(timezone.utc)
     out = []
-    rows = _pending(db).order_by(StoredFile.created_at.desc(), StoredFile.id.desc())
+    rows = visible_intakes(db).order_by(
+        StoredFile.created_at.desc(), StoredFile.id.desc()
+    )
     for row in rows.all():
         age_h = _age_hours(row, now)
         if age_h > INTAKE_TTL_HOURS:
             continue
+        if row.scan_state == "scanning":
+            receipt_queue.recover(db, row)
         out.append(
             {
                 "intake_id": row.token,
                 "original_filename": row.original_name or "",
+                "state": row.scan_state,
+                "merchant": _result_merchant(row),
                 "created_at": _aware(row.created_at).isoformat(timespec="seconds"),
                 "age_hours": age_h,
             }
@@ -894,8 +962,12 @@ def list_intake(db) -> list[dict]:
     return out
 
 
-def sweep_intake(db) -> int:
-    """Expire >24h-old intakes, then enforce the count / byte caps. Returns
+class IntakeFull(Exception):
+    """All remaining space is in use by active scans."""
+
+
+def sweep_intake(db, *, incoming=None) -> int:
+    """Expire >72h-old intakes, then enforce the count / byte caps. Returns
     how many were removed. Opportunistic: called on each save. The caller
     commits (save_intake does)."""
     now = datetime.now(timezone.utc)
@@ -908,12 +980,19 @@ def sweep_intake(db) -> int:
         else:
             kept.append(row)
     # Caps (evict oldest first)
-    total = sum(row.size or 0 for row in kept)
-    while kept and (len(kept) > INTAKE_MAX_FILES or total > INTAKE_MAX_BYTES):
-        row = kept.pop(0)
+    total = sum(row.size or 0 for row in kept) + (incoming or 0)
+    count = len(kept) + int(incoming is not None)
+    for row in kept:
+        if count <= INTAKE_MAX_FILES and total <= INTAKE_MAX_BYTES:
+            break
+        if row.scan_state in ("waiting", "scanning"):
+            continue
+        count -= 1
         total -= row.size or 0
         db.delete(row)
         removed += 1
+    if count > INTAKE_MAX_FILES or total > INTAKE_MAX_BYTES:
+        raise IntakeFull
     if removed:
         db.flush()
     return removed

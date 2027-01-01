@@ -916,6 +916,7 @@ const SettingsPage = {
             SettingsPage.loadApiTokens();
             SettingsPage.loadSignInPref();
             SettingsPage.loadAppUpdatePref();
+            SettingsPage.loadServeOffice();
             SettingsPage.loadOcrStatus();
             SettingsPage.loadSwitchboard();
             SettingsPage.loadBankFeeds();
@@ -1168,9 +1169,12 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <!-- The installed desktop app on Windows and macOS only, for an
-                     administrator (shown by loadAppUpdatePref, #765). The update
-                     check itself is always on and has no setting. -->
+                <!-- For an administrator (shown by loadAppUpdatePref). Install updates
+                     from inside the app (#765) is the installed desktop app's on Windows
+                     and macOS only. Install updates automatically (#1991) is shown on
+                     every install: as a choice where it is offered, as one sentence
+                     where it is not. The update check itself is always on and has no
+                     setting. -->
                 <div class="settings-section" data-group="security" id="settings-app-updates" data-admin hidden role="group" aria-labelledby="settings-h-app-updates">
                     <div class="settings-h-row"><h3 id="settings-h-app-updates">Updates</h3>${hintList('Updates', [
                         { name: 'Install updates from inside the app', id: 'install-updates-in-app-help', text: `With Yes, when a new version is out the notice at the top of the menu offers Update now
@@ -1178,7 +1182,14 @@ const SettingsPage = {
                                 by the SlowBooks Pro publisher, and opens it; you click through the installer, then open SlowBooks Pro again.
                                 Nothing is installed without you. With No, the notice links to the download page. Either way SlowBooks Pro
                                 tells you when a new version is out. Make a backup first under Settings, Backups if you want one.` },
+                        { name: 'Install updates automatically', id: 'auto-update-about-help', text: `Off unless an administrator turns it on. Only finished releases are
+                                installed this way, never a release candidate, and never a version that failed to install once. The choice is
+                                this computer's: on a server that serves several companies it is one choice for all of them. What it does
+                                here, and when, is written under the choice.` },
                     ])}</div>
+                    <!-- A plain div carries hidden: .form-grid sets display, which
+                         would show it anyway. -->
+                    <div id="in-app-update-choice" hidden>
                     <div class="form-grid">
                         <div class="form-group full-width">
                             <label for="install-updates-in-app">Install updates from inside the app</label>
@@ -1187,6 +1198,28 @@ const SettingsPage = {
                                 <option value="true" ${s.install_updates_in_app === 'true' ? 'selected' : ''}>Yes: the notice offers Update now</option>
                             </select>
                         </div>
+                    </div>
+                    </div>
+                    <!-- Saved by its own button (PUT /api/system/auto-update), not by Save
+                         Settings: its fields carry no name, so the form leaves them out. -->
+                    <div id="auto-update" role="group" aria-labelledby="auto-update-h" hidden style="margin-top:12px;">
+                        <h4 id="auto-update-h" style="margin:0 0 6px;">Install updates automatically</h4>
+                        <div id="auto-update-choice">
+                            <div class="form-group">
+                                <label for="auto-update-on" style="display:inline-flex; align-items:center; gap:6px;">
+                                    <input type="checkbox" id="auto-update-on" data-admin aria-describedby="auto-update-about-help auto-update-help" style="width:auto; margin:0;">
+                                    <span id="auto-update-on-label">Install updates automatically</span></label>
+                            </div>
+                            <div class="form-group" id="auto-update-hour-group" style="max-width:260px;" hidden>
+                                <label for="auto-update-hour">Hour to update at (this server's clock)</label>
+                                <select id="auto-update-hour" data-admin aria-describedby="auto-update-about-help auto-update-help">
+                                    ${Array.from({ length: 24 }, (_, h) => `<option value="${h}">${SettingsPage._clockHour(h)}</option>`).join('')}
+                                </select>
+                            </div>
+                        </div>
+                        <div id="auto-update-help" style="font-size:11px; color:var(--text-muted); margin-bottom:6px;"></div>
+                        <div id="auto-update-status" role="status" style="font-size:11px; margin-bottom:6px;"></div>
+                        <button type="button" class="btn btn-sm btn-secondary" id="auto-update-save" data-admin onclick="SettingsPage.saveAutoUpdate()">Save automatic updates</button>
                     </div>
                 </div>
 
@@ -1347,6 +1380,27 @@ const SettingsPage = {
                     </div>
                 </div>
 
+                <div class="settings-section" data-group="payroll" data-feature="payroll"${SettingsPage._featureHidden(s, 'payroll')} id="settings-pay-stub-emails" role="group" aria-labelledby="settings-h-pay-stub-emails">
+                    <div class="settings-h-row"><h3 id="settings-h-pay-stub-emails">Pay Stub Emails</h3>${hintList('Pay Stub Emails', [
+                        { id: 'settings-pay-stub-emails-help', text: `A processed pay run has an <strong>Email stubs</strong> button: each employee is emailed
+                        their own pay stub as a PDF that opens only with a password. The words of the email are the
+                        <strong>pay_stub_email</strong> template under Email Templates.` },
+                        { id: 'settings-pay-stub-lock-help', text: `The password keeps a pay stub that was sent to the wrong address, or forwarded, from being opened by the wrong person. A short password built from a name and four digits can be guessed by someone determined who knows the employee, so a company that wants more sets each employee a password of their own.` },
+                        { name: 'Send scheduled pay stubs', id: 'settings-pay-stub-days-help', text: 'The day the Email stubs dialog offers when a send is scheduled: this many days before the pay date, 0 for the pay date itself. The day can be changed for each pay run. SlowBooks Pro sends on that day while it is open; closed that day, it sends when it is next opened, up to a week late.' },
+                        { name: 'Pay stub emails', id: 'settings-pay-stub-pause-help', text: 'Paused, no pay stub is emailed: Send now says so, and a scheduled send waits until they are resumed.' },
+                    ])}</div>
+                    <p id="settings-pay-stub-rule" style="font-size:12px;margin:0 0 8px;"><strong>The password:</strong> the first four letters of the employee's last name, in lower case, followed by the last four digits of their Social Security number. Only the letters count (spaces, hyphens and apostrophes are skipped), a letter with an accent is typed without it, and a shorter last name uses the letters it has. An employee whose record has a password set (Employees → Emailed pay stub password) uses that one instead.</p>
+                    <div class="form-grid">
+                        <div class="form-group"><label for="settings-pay-stub-days">Send scheduled pay stubs (days before the pay date)</label>
+                            <input id="settings-pay-stub-days" name="pay_stub_email_days_before" type="number" min="0" max="14" step="1" aria-describedby="settings-pay-stub-days-help" value="${escapeHtml(s.pay_stub_email_days_before ?? '1')}"></div>
+                        <div class="form-group"><label for="settings-pay-stub-pause">Pay stub emails</label>
+                            <select id="settings-pay-stub-pause" name="auto_email_pause_pay_stubs" aria-describedby="settings-pay-stub-pause-help">
+                                <option value="false" ${s.auto_email_pause_pay_stubs === 'true' ? '' : 'selected'}>On</option>
+                                <option value="true" ${s.auto_email_pause_pay_stubs === 'true' ? 'selected' : ''}>Paused</option>
+                            </select></div>
+                    </div>
+                </div>
+
                 <div class="settings-section" data-group="payroll" data-feature="payroll"${SettingsPage._featureHidden(s, 'payroll')} id="settings-payroll-accounts" role="group" aria-labelledby="settings-h-payroll-accounts">
                     <div class="settings-h-row"><h3 id="settings-h-payroll-accounts">Payroll Accounts</h3>${hintList('Payroll Accounts', [
                         { id: 'settings-payroll-accounts-help', text: `Where a pay run posts. Each piece goes to its usual account unless another is chosen here.
@@ -1401,7 +1455,7 @@ const SettingsPage = {
                 <div class="settings-section" data-group="connections" id="settings-bill-payments" role="group" aria-labelledby="settings-h-bill-payments">
                     <div class="settings-h-row"><h3 id="settings-h-bill-payments">Bill Payments</h3>${hintList('Bill Payments', [
                         { id: 'settings-bill-payments-help', text: 'Where Pay Bills and Enter Expense take the money from. A bill payment or expense already saved keeps its own account.' },
-                        { name: 'Default pay-from account', id: 'settings-default-pay-from-account-help', text: 'Pay Bills opens with this account in Pay From Account and Enter Expense opens with it in Paid From, and either can still be changed for a run. A bill payment sent through the API without pay_from_account_id pays from it too. Only the accounts Pay Bills offers can be chosen: active bank and credit card accounts. With none, or with an account made inactive or deleted since, Pay From Account starts on Select..., Enter Expense keeps its own starting account, and an API payment without pay_from_account_id pays from Checking.' },
+                        { name: 'Default pay-from account', id: 'settings-default-pay-from-account-help', text: 'Pay Bills opens with this account in Pay From Account and Enter Expense opens with it in Paid From, and either can still be changed for a run. A bill payment sent through the API without pay_from_account_id pays from it too. Only the accounts Pay Bills offers can be chosen: active bank and credit card accounts. With none, or with an account made inactive or deleted since, Pay From Account starts on Select..., Enter Expense keeps its own starting account, and an API payment without pay_from_account_id pays from Checking, or is refused when Checking is inactive.' },
                         ...(Terms.isConstruction() ? [{ name: 'Hold bills for missing paperwork', id: 'settings-program-holds-help', text: 'Four facts already in the books say a Sub\'s bill should wait: the Sub\'s certificate of insurance has expired, no W-9 is on file, an earlier bill of theirs on the same job was paid and no unconditional lien waiver for it is on file, or a supplier or sub-subcontractor of theirs asked for a joint check on the job in a lien notice. Off, the bill and Pay Bills show these as a suggested hold and nothing is held. On, SlowBooks Pro puts the bill on payment hold itself, saying it did and why. Turning it on puts every open bill missing this paperwork on hold at once, and the save says how many and their total. Either way a person releases the hold as any other, and SlowBooks Pro does not put it back for the same reason. When the missing paperwork is recorded, SlowBooks Pro releases its own hold. An API token or the AI assistant can\'t release a hold SlowBooks Pro placed.' }] : []),
                     ])}</div>
                     ${SettingsPage._payFromAccountsHtml(s, accounts)}
@@ -1680,7 +1734,7 @@ const SettingsPage = {
                         { name: 'Send reminders automatically', id: 'invoice-reminders-auto-help', text: 'Once a day, when SlowBooks Pro is opened. Needs email set up.' },
                         { name: `Remind about a sub-${T('customer').toLowerCase()} billed with its parent`, id: 'invoice-reminders-billed-sub-to-help', text: 'A tenant billed with its property, say. Whoever is written to must have an email and not be opted out.' },
                         { name: 'Reminder rules', id: 'reminder-rules-help', text: `Days from due: negative is before the due date, 0 is the day, positive is after. Each ${T('invoice')} gets one email per run: the latest rule it has reached. On or before the due date, "0 days overdue" is written as due today (or tomorrow, or in so many days).
-                        Placeholders: {{ customer_name }} {{ invoice_number }} {{ invoice_label }} {{ balance_due }} {{ due_date }} {{ days_overdue }} {{ due_status }} {{ company_name }}` },
+                        Placeholders: {{ customer_name }} {{ contact_name }} {{ contact1_name }} {{ contact2_name }} {{ contact3_name }} {{ invoice_number }} {{ invoice_label }} {{ balance_due }} {{ due_date }} {{ days_overdue }} {{ due_status }} {{ company_name }}` },
                     ])}</div>
                     <div class="form-grid">
                         <div class="form-group"><label for="invoice-reminders-auto">Send reminders automatically</label>
@@ -1704,7 +1758,7 @@ const SettingsPage = {
                 <div class="settings-section" data-group="email" role="group" aria-labelledby="settings-h-email-templates">
                     <div class="settings-h-row"><h3 id="settings-h-email-templates">Email Templates</h3>${hintList('Email Templates', [
                         { id: 'settings-email-templates-help', text: `Customize email templates for invoices, estimates, payment receipts, and collection notices.
-                        Templates use Jinja2 syntax. Available variables: {{ invoice }}, {{ customer_name }}, {{ company }}, {{ pay_url }}; the estimate email (estimate_email) gets {{ estimate }} in place of {{ invoice }}. The donation acknowledgment letter (nonprofit) also gets {{ donor }}, {{ donor_name }}, {{ gift }} and {{ irs.text }}. Missing default templates are created automatically when this page opens.` },
+                        Templates use Jinja2 syntax. Available variables: {{ invoice }}, {{ customer_name }}, {{ contact_name }}, {{ contact1_name }} to {{ contact3_name }}, {{ company }}, {{ pay_url }}; the estimate email (estimate_email) gets {{ estimate }} in place of {{ invoice }}. The donation acknowledgment letter (nonprofit) also gets {{ donor }}, {{ donor_name }}, {{ gift }} and {{ irs.text }}. The pay stub email (pay_stub_email) has its own short list, shown when it is edited. Missing default templates are created automatically when this page opens.` },
                         { text: `<strong>Name</strong> is the template's fixed identifier: the key SlowBooks Pro uses to find the template when it sends an email, such as invoice_email. It cannot be changed.` },
                         { text: `<strong>Type</strong> is which kind of email this template is used for: invoice, estimate, payment receipt, past due reminder, collection letter or donation acknowledgment. It decides which variables the template receives.` },
                     ])}</div>
@@ -1804,7 +1858,8 @@ const SettingsPage = {
                         applied equipment, applied overhead).`) },
                     ])}</div>
                     <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;" data-write>
-                        <input type="text" id="new-ct-code" placeholder="Code (e.g. permits)" style="width:150px;">
+                        <input type="text" id="new-ct-code" placeholder="Code (e.g. permits)" style="width:150px;"
+                            autocapitalize="off" autocorrect="off" spellcheck="false">
                         <input type="text" id="new-ct-name" placeholder="Name" style="width:200px;">
                         <label style="font-weight:normal;font-size:11px;"><input type="checkbox" id="new-ct-labor"> labor-type (burden applies)</label>
                         <button type="button" class="btn btn-primary" onclick="SettingsPage.addCostType()">Add Cost Type</button>
@@ -1992,14 +2047,34 @@ const SettingsPage = {
 
                 ${SettingsPage._isAdmin() ? '<div class="settings-section" data-group="backups" id="settings-legacy-files" data-admin hidden></div>' : ''}
 
+                <!-- Serve this office from this computer (#1961): an administrator's,
+                     shown by loadServeOffice. On Windows the desktop app starts the
+                     Server Edition set-up itself; elsewhere the section says how an
+                     office is served there. -->
+                <div class="settings-section" data-group="security" id="settings-serve-office" data-admin hidden role="group" aria-labelledby="settings-h-serve-office">
+                    <div class="settings-h-row"><h3 id="settings-h-serve-office">Serve the office</h3>${hintList('Serve the office', [
+                        { id: 'serve-office-help', text: `One computer can serve the books to the whole office: everyone else opens SlowBooks Pro in a browser
+                                and signs in with a username and a role of their own. On Windows, <strong>Serve this office from this computer</strong> sets that up:
+                                Windows asks for permission once, this computer then runs SlowBooks Pro whenever it is on, the books are copied to a folder only
+                                its administrators can read, and the screen shows the address to give the office. It needs SlowBooks Pro installed for all users
+                                (a copy installed for you only: uninstall it, then run the installer and choose &ldquo;Install for all users&rdquo;; your books are not touched). Your own copies of the books are left where they are.` },
+                        { name: 'Stop serving the office', id: 'serve-office-stop-help', text: `Open SlowBooks Pro from the Start menu on the computer that serves and choose
+                                Stop serving the office. The books stay where the office worked in them; nothing is deleted.` },
+                    ])}</div>
+                    <div id="serve-office-panel" aria-describedby="serve-office-help serve-office-stop-help"></div>
+                </div>
+
                 <div class="settings-section" data-group="security" id="settings-users" data-admin hidden role="group" aria-labelledby="settings-h-users-server-edition">
                     <div class="settings-h-row"><h3 id="settings-h-users-server-edition">Users &mdash; Server Edition</h3>${hintList('Users — Server Edition', [
                         { id: 'settings-users-help', text: `Add a second user and this deployment becomes
                         <strong>Server Edition</strong>: everyone signs in with a
                         username, every change is attributed in the audit log, and
                         roles limit what each person can do.` },
+                        { name: 'Hide donor identity', id: 'user-new-hide-donors-help', text: `For a Read-only user: donor and customer records and the reports about one donor are refused, and everywhere else a name is shown as a donor number.` },
+                        { name: 'Can run payroll', id: 'user-new-payroll-help', text: `For a Bookkeeper: opens Payroll &amp; HR (pay runs and their direct deposit file, tax forms, benefits, deductions, weekly timesheet review, employees and their pay) and shows pay wherever the books show it. Users, settings and an employee's bank accounts, documents and full Social Security number stay an administrator's. It takes effect at once, with no one signing in again; the person's menu shows the pages the next time SlowBooks Pro is opened or reloaded.` },
                     ])}</div>
                     <div id="users-list" style="margin-bottom:12px;"></div>
+                    <div id="firm-company-box" hidden style="margin-bottom:12px;"></div>
                     <div class="form-grid" style="align-items:end;">
                         <div class="form-group"><label>Username</label>
                             <input id="user-new-username" autocomplete="off"></div>
@@ -2008,15 +2083,48 @@ const SettingsPage = {
                         <div class="form-group"><label>Password</label>
                             <input id="user-new-password" type="password" autocomplete="new-password"></div>
                         <div class="form-group"><label>Role</label>
-                            <select id="user-new-role">
+                            <select id="user-new-role" onchange="SettingsPage.userBoxFollowsRole()">
                                 <option value="bookkeeper">Bookkeeper — daily books, no admin</option>
                                 <option value="accountant">Accountant — reads everything, posts journal entries</option>
                                 <option value="readonly">Read-only — reports and lookups</option>
                                 <option value="admin">Admin — everything</option>
                             </select></div>
+                        <div class="form-group" id="user-new-hide-donors-group" hidden><label style="font-weight:normal;">
+                            <input type="checkbox" id="user-new-hide-donors" aria-describedby="user-new-hide-donors-help" style="width:auto; vertical-align:middle; margin-right:6px;">
+                            Hide donor identity</label></div>
+                        <div class="form-group" id="user-new-payroll-group"><label style="font-weight:normal;">
+                            <input type="checkbox" id="user-new-payroll" aria-describedby="user-new-payroll-help" style="width:auto; vertical-align:middle; margin-right:6px;">
+                            Can run payroll</label></div>
                     </div>
                     <button type="button" class="btn btn-primary" onclick="SettingsPage.createUser()">Add User</button>
                     <button type="button" class="btn btn-secondary" onclick="SettingsPage.showInvite()">Invite your accountant…</button>
+                </div>
+
+                <div class="settings-section" data-group="security" id="settings-firm-staff" data-admin hidden role="group" aria-labelledby="settings-h-firm-staff">
+                    <div class="settings-h-row"><h3 id="settings-h-firm-staff">Firm Staff</h3>${hintList('Firm Staff', [
+                        { id: 'settings-firm-staff-help', text: `The firm's people and their sign-ins, kept once for every
+                        company on this install. A person signs in with one username and
+                        password and sees the companies they were put in. Turning a sign-in
+                        off here ends it in every company at once.` },
+                        { id: 'settings-firm-staff-roles', text: `The role here is the one a new company starts the person with,
+                        and Admin also makes them an administrator of the firm itself. Their role
+                        inside a company is set in that company, under Users.` },
+                    ])}</div>
+                    ${typeof FirmStaff !== 'undefined' ? FirmStaff.formHtml() : ''}
+                </div>
+
+                <!-- A firm profile on an install that already has companies (#1961):
+                     setting one up, and the firm's page once there is one. Shown by
+                     FirmPage.renderSettings. -->
+                <div class="settings-section" data-group="security" id="settings-firm-profile" data-admin hidden role="group" aria-labelledby="settings-h-firm-profile">
+                    <div class="settings-h-row"><h3 id="settings-h-firm-profile">Firm profile</h3>${hintList('Firm profile', [
+                        { id: 'settings-firm-profile-help', text: `For a bookkeeping or accounting firm that keeps books for many clients on this install.
+                        Setting a firm profile up changes the sign-in page for everyone at once: it asks for a firm username and password and names
+                        no company. No company is changed by it. Each company gets a sign-in address of its own, and stays out of the firm, with its
+                        own users and passwords, until one of its own administrators brings it in. Remove the firm profile puts every company back
+                        on its own sign-in.` },
+                    ])}</div>
+                    <div id="firm-profile-panel" aria-describedby="settings-firm-profile-help"></div>
                 </div>
 
                 <div class="settings-section" data-group="security" id="settings-api-tokens" data-admin hidden role="group" aria-labelledby="settings-h-api-tokens-agents-integrations">
@@ -2045,6 +2153,10 @@ const SettingsPage = {
                         operations one kind of outside service needs (a tax
                         preparer's program, one that only reads the tax
                         figures, a payroll service's, a receipt-capture
+                        program's, a job cost reporting program's, a
+                        certified payroll filing program's, an estimating
+                        program's, a progress billing program's, a field
+                        time program's, a subcontractor compliance
                         program's): it may use those
                         and nothing else, and its role and permissions are the
                         pack's own. The pack is chosen when the token is made and
@@ -2055,6 +2167,7 @@ const SettingsPage = {
                         assistants); make a read-only one for an agent that only reports.
                         A token whose name starts with "AI assistant" stops working
                         when the administrator who made it is no longer one here.` },
+                        { name: 'Hide donor identity', id: 'token-new-hide-donors-help', text: `Donor and customer records and the reports about one donor are refused, and everywhere else a name is shown as a donor number. Not together with Can make backups.` },
                     ])}</div>
                     <p id="api-token-company" style="font-size:11px; color:var(--text-muted); margin:0 0 10px;">A token works in this company only.</p>
                     <div id="api-token-reveal" style="display:none; margin-bottom:12px; padding:10px; border:1px solid var(--qb-gold); border-radius:4px; background:rgba(224,158,36,0.08); font-size:12px;">
@@ -2079,7 +2192,7 @@ const SettingsPage = {
                                 <option value="bookkeeper">Bookkeeper — daily books, no admin</option>
                             </select></div>
                         <div class="form-group"><label style="font-weight:normal;">
-                            <input type="checkbox" id="token-new-backups" style="width:auto; vertical-align:middle; margin-right:6px;">
+                            <input type="checkbox" id="token-new-backups" onchange="SettingsPage.tokenHidesOrBacksUp(this)" style="width:auto; vertical-align:middle; margin-right:6px;">
                             Can make backups (make, list and download; never restore)</label></div>
                         <div class="form-group"><label style="font-weight:normal;">
                             <input type="checkbox" id="token-new-payroll" disabled style="width:auto; vertical-align:middle; margin-right:6px;">
@@ -2090,6 +2203,9 @@ const SettingsPage = {
                         <div class="form-group"><label style="font-weight:normal;">
                             <input type="checkbox" id="token-new-tax-forms" style="width:auto; vertical-align:middle; margin-right:6px;">
                             Can read tax forms (any role; shows each employee's name, address, pay for the year and last four of the Social Security number)</label></div>
+                        <div class="form-group"><label style="font-weight:normal;">
+                            <input type="checkbox" id="token-new-hide-donors" aria-describedby="token-new-hide-donors-help" onchange="SettingsPage.tokenHidesOrBacksUp(this)" style="width:auto; vertical-align:middle; margin-right:6px;">
+                            Hide donor identity</label></div>
                     </div>
                     <div id="token-new-pack-about" role="region" aria-label="What the pack holds" hidden style="font-size:11px; color:var(--text-muted); margin:10px 0;"></div>
                     <button type="button" class="btn btn-primary" onclick="SettingsPage.createApiToken()">Create Token</button>
@@ -2687,7 +2803,9 @@ const SettingsPage = {
                     <select ${u.auth_source === "oidc" ? "disabled" : ""} onchange="SettingsPage.updateUser(${u.id}, {role: this.value})">
                         ${['admin', 'bookkeeper', 'accountant', 'readonly'].map(r =>
                             `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
-                    </select>${u.auth_source === "oidc" ? " SSO managed" : ""}
+                    </select>${u.auth_source === "oidc" ? " SSO managed" : ""}${u.auth_source === "firm" ? " firm sign-in" : ""}
+                    ${u.role === 'readonly' ? `<div><label style="font-weight:normal; font-size:11px;"><input type="checkbox" aria-label="Hide donor identity from ${escapeHtml(u.username)}" style="width:auto; vertical-align:middle; margin-right:4px;" ${u.hide_donor_identity ? 'checked' : ''} onchange="SettingsPage.updateUser(${u.id}, {hide_donor_identity: this.checked})">Hide donor identity</label></div>` : ''}
+                    ${u.role === 'bookkeeper' ? `<div><label style="font-weight:normal; font-size:11px;"><input type="checkbox" aria-label="${escapeHtml(u.username)} can run payroll" style="width:auto; vertical-align:middle; margin-right:4px;" ${u.allow_payroll ? 'checked' : ''} onchange="SettingsPage.updateUser(${u.id}, {allow_payroll: this.checked})">Can run payroll</label></div>` : ''}
                 </td>
                 <td>${u.last_login_at ? formatDate(u.last_login_at) : '—'}${u.must_change_password ? '<div style="font-size:10px; color:var(--gray-500);">one-time password, not yet replaced</div>' : ''}</td>
                 <td>${u.expires_on
@@ -2698,13 +2816,19 @@ const SettingsPage = {
                 <td class="actions">${u.is_active
                     ? `<button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.updateUser(${u.id}, {is_active: false})">Deactivate</button>`
                     : `<button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.updateUser(${u.id}, {is_active: true})">Reactivate</button>`}
-                    <button ${u.auth_source === "oidc" ? "disabled" : ""} type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.resetUserPassword(${u.id}, '${escapeHtml(u.username)}')">Reset password</button>
+                    <button ${u.auth_source === "oidc" || u.auth_source === "firm" ? "disabled" : ""} type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.resetUserPassword(${u.id}, '${escapeHtml(u.username)}')">Reset password</button>
                 </td>
             </tr>`).join('');
             $('#users-list').innerHTML = `<div class="table-container"><table>
                 <thead><tr><th scope="col">Username</th><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Last login</th><th scope="col">Ends</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>${rows}</tbody></table></div>`;
             SettingsPage._showSection(section, true);
+            // a company of a firm profile (#1961): its firm staff, its own
+            // sign-in address, and the Firm Staff section (firm_staff.js)
+            if (typeof FirmStaff !== 'undefined') FirmStaff.show(status);
+            if (typeof FirmPage !== 'undefined' && await FirmPage.renderSettings($('#firm-profile-panel'), status)) {
+                SettingsPage._showSection($('#settings-firm-profile'), true);
+            }
         } catch (e) { /* non-admin or pre-upgrade server: section stays hidden */ }
     },
 
@@ -2719,15 +2843,97 @@ const SettingsPage = {
         } catch (e) { /* stays hidden */ }
     },
 
-    // Install updates from inside the app (#765): the installed desktop app
-    // on Windows and macOS says it is offered (/api/system), and only an
-    // administrator sets it.
+    // The Updates section, an administrator's. Install updates from inside
+    // the app (#765) is shown where the installed desktop app on Windows and
+    // macOS says it is offered (/api/system). Install updates automatically
+    // (#1991) is shown on every install: the choice where it is offered, one
+    // sentence where it is not.
     async loadAppUpdatePref() {
         const section = $('#settings-app-updates');
         if (!section || !SettingsPage._isAdmin()) return;
+        let inApp = false;
         try {
             const sys = await API.get('/system');
-            if (sys && sys.in_app_update_offered) SettingsPage._showSection(section, true);
+            inApp = !!(sys && sys.in_app_update_offered);
+        } catch (e) { /* stays hidden */ }
+        const choice = $('#in-app-update-choice');
+        if (choice) choice.hidden = !inApp;
+        // its entry in the section's note comes and goes with it
+        Hints.showEntry('install-updates-in-app-help', inApp);
+        const auto = await SettingsPage.loadAutoUpdate();
+        if (inApp || auto) SettingsPage._showSection(section, true);
+    },
+
+    // 2 -> "2:00 AM", 0 -> "12:00 AM", 14 -> "2:00 PM"
+    _clockHour(h) {
+        return `${h % 12 || 12}:00 ${h < 12 ? 'AM' : 'PM'}`;
+    },
+
+    // Install updates automatically (#1991). Off by default. The server says
+    // whether this install is offered it, and in which way (st.mode); where
+    // it is not, the one sentence that says how this install is updated is
+    // shown in place of the choice. True when there is something to show.
+    async loadAutoUpdate() {
+        const box = document.getElementById('auto-update');
+        if (!box) return false;
+        let st;
+        try {
+            st = await API.get('/system/auto-update');
+        } catch (e) {
+            box.hidden = true;  // an older server: nothing to show
+            return false;
+        }
+        const server = st.mode === 'overnight';
+        const on = document.getElementById('auto-update-on');
+        const hour = document.getElementById('auto-update-hour');
+        const label = document.getElementById('auto-update-on-label');
+        const heading = document.getElementById('auto-update-h');
+        const words = server ? 'Update this server overnight' : 'Install updates automatically';
+        if (label) label.textContent = words;
+        if (heading) heading.textContent = words;
+        document.getElementById('auto-update-choice').hidden = !st.offered;
+        document.getElementById('auto-update-save').hidden = !st.offered;
+        document.getElementById('auto-update-hour-group').hidden = !server;
+        if (on) on.checked = !!st.enabled;
+        if (hour) hour.value = String(st.hour);
+        const help = document.getElementById('auto-update-help');
+        if (help) {
+            help.textContent = st.offered
+                ? `${st.how} It is off unless you turn it on here.`
+                : `Not available here. ${st.reason}`;
+        }
+        const status = document.getElementById('auto-update-status');
+        if (status) status.textContent = st.status || '';
+        box.hidden = false;
+        return true;
+    },
+
+    async saveAutoUpdate() {
+        const on = document.getElementById('auto-update-on');
+        const hour = document.getElementById('auto-update-hour');
+        const btn = document.getElementById('auto-update-save');
+        if (btn) btn.disabled = true;
+        try {
+            await API.put('/system/auto-update', {
+                enabled: !!(on && on.checked),
+                hour: hour ? parseInt(hour.value, 10) : 2,
+            });
+            toast(on && on.checked ? 'Updates will be installed automatically' : 'Updates are not installed automatically');
+            await SettingsPage.loadAutoUpdate();
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    },
+
+    // Serve this office from this computer (#1961): what this install can
+    // do, in the section's own panel (serve_office.js); an administrator's.
+    async loadServeOffice() {
+        const section = $('#settings-serve-office');
+        if (!section || !SettingsPage._isAdmin() || typeof ServeOffice === 'undefined') return;
+        try {
+            if (await ServeOffice.renderPanel($('#serve-office-panel'))) SettingsPage._showSection(section, true);
         } catch (e) { /* stays hidden */ }
     },
 
@@ -2762,12 +2968,15 @@ const SettingsPage = {
                 <td>${t.is_active && !t.pack
                     ? `<input type="checkbox" aria-label="${escapeHtml(t.label)} can read tax forms" style="width:auto;" ${t.allow_tax_forms ? 'checked' : ''} onchange="SettingsPage.updateApiToken(${t.id}, {allow_tax_forms: this.checked})">`
                     : (t.allow_tax_forms ? 'Yes' : 'No')}</td>
+                <td>${t.is_active
+                    ? `<input type="checkbox" aria-label="Hide donor identity from ${escapeHtml(t.label)}" style="width:auto;" ${t.hide_donor_identity ? 'checked' : ''} onchange="SettingsPage.updateApiToken(${t.id}, {hide_donor_identity: this.checked})">`
+                    : (t.hide_donor_identity ? 'Yes' : 'No')}</td>
                 <td>${t.last_used_at ? formatDate(t.last_used_at) : '—'}</td>
                 <td class="actions">${rowAction('Revoke', `SettingsPage.revokeApiToken(${t.id})`, { attrs: `type="button" aria-label="Revoke ${escapeHtml(t.label)}"`, off: t.is_active ? '' : 'This token is already revoked: a revoked token stays revoked' })}
                 </td>
             </tr>`).join('');
             $('#api-token-list').innerHTML = `<div class="table-container"><table>
-                <thead><tr><th scope="col">Label</th><th scope="col">Token</th><th scope="col">Role</th><th scope="col">Backups</th><th scope="col">Payroll</th><th scope="col">Imports</th><th scope="col">Tax forms</th><th scope="col">Last used</th><th scope="col" class="actions">Actions</th></tr></thead>
+                <thead><tr><th scope="col">Label</th><th scope="col">Token</th><th scope="col">Role</th><th scope="col">Backups</th><th scope="col">Payroll</th><th scope="col">Imports</th><th scope="col">Tax forms</th><th scope="col">Donors hidden</th><th scope="col">Last used</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>${rows}</tbody></table></div>`;
             SettingsPage._showSection(section, true);
         } catch (e) { /* non-admin or pre-upgrade server: section stays hidden */ }
@@ -2791,6 +3000,14 @@ const SettingsPage = {
         el.innerHTML = file
             ? `A token works in this company only. When this server keeps more than one company, a program names this company on every request with the header <code>X-SlowBooks-Company: ${escapeHtml(file)}</code>; a token sent without it, or with another company's file, is refused.`
             : 'A token works in this company only.';
+    },
+
+    // A backup is the whole company file, so a token that hides donor
+    // identity makes none (#1969): ticking one box clears the other.
+    tokenHidesOrBacksUp(ticked) {
+        if (!ticked.checked) return;
+        const other = $(ticked.id === 'token-new-backups' ? '#token-new-hide-donors' : '#token-new-backups');
+        if (other && !other.disabled) other.checked = false;
     },
 
     // Payroll and imports are a bookkeeper token's only (#755): the boxes
@@ -2884,6 +3101,7 @@ const SettingsPage = {
                 allow_payroll: $('#token-new-payroll').checked,
                 allow_imports: $('#token-new-imports').checked,
                 allow_tax_forms: $('#token-new-tax-forms').checked,
+                hide_donor_identity: $('#token-new-hide-donors').checked,
             });
             $('#api-token-secret').textContent = created.token;
             $('#api-token-reveal').style.display = '';
@@ -2896,6 +3114,7 @@ const SettingsPage = {
             $('#token-new-payroll').checked = false;
             $('#token-new-imports').checked = false;
             $('#token-new-tax-forms').checked = false;
+            $('#token-new-hide-donors').checked = false;
             toast('Token created — press Copy below, it will not be shown again');
             SettingsPage.loadApiTokens();
         } catch (err) { toast(err.message, 'error'); }
@@ -2916,21 +3135,46 @@ const SettingsPage = {
             await API.put(`/tokens/${id}`, patch);
             toast('Token updated');
             SettingsPage.loadApiTokens();
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) {
+            toast(err.message, 'error');
+            // a refused change (Hide donor identity with Can make backups)
+            // leaves the box as it was
+            SettingsPage.loadApiTokens();
+        }
+    },
+
+    // Hide donor identity (#1969) is a Read-only user's, and Can run
+    // payroll (#2010) a Bookkeeper's: each box is shown for its role only,
+    // and cleared when another is chosen.
+    userBoxFollowsRole() {
+        const group = $('#user-new-hide-donors-group');
+        if (!group) return;
+        const role = $('#user-new-role').value;
+        group.hidden = role !== 'readonly';
+        if (role !== 'readonly') $('#user-new-hide-donors').checked = false;
+        const payroll = $('#user-new-payroll-group');
+        if (!payroll) return;
+        payroll.hidden = role !== 'bookkeeper';
+        if (role !== 'bookkeeper') $('#user-new-payroll').checked = false;
     },
 
     async createUser() {
         try {
+            const role = $('#user-new-role').value;
             await API.post('/users', {
                 username: $('#user-new-username').value.trim(),
                 display_name: $('#user-new-display').value.trim(),
                 password: $('#user-new-password').value,
-                role: $('#user-new-role').value,
+                role,
+                ...(role === 'readonly' && $('#user-new-hide-donors').checked ? { hide_donor_identity: true } : {}),
+                ...(role === 'bookkeeper' && $('#user-new-payroll').checked ? { allow_payroll: true } : {}),
             });
             toast('User added — this deployment is now Server Edition');
             $('#user-new-username').value = '';
             $('#user-new-display').value = '';
             $('#user-new-password').value = '';
+            $('#user-new-hide-donors').checked = false;
+            $('#user-new-payroll').checked = false;
             SettingsPage.loadUsers();
         } catch (err) { toast(err.message, 'error'); }
     },
@@ -4868,7 +5112,9 @@ const SettingsPage = {
             // doesn't allow this action").
             // Name is the fixed key the app looks a template up by; Type is the
             // kind of email it renders. Send Test mails the template filled with
-            // sample data to the configured From address.
+            // sample data to the configured From address. Changing a template,
+            // previewing it and Send Test are an administrator's (2.34.1): any
+            // other sign-in opens a template to read it.
             el.innerHTML = `<div class="table-container"><table>
                 <thead><tr><th scope="col">Name (fixed key)</th><th scope="col">Type (email kind)</th><th scope="col">Subject</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>${templates.map(t => `<tr>
@@ -4877,7 +5123,7 @@ const SettingsPage = {
                     <td style="font-size:11px;">${escapeHtml(t.subject_template)}</td>
                     <td class="actions">
                         <button type="button" class="btn btn-sm btn-secondary" data-readonly-ok onclick="SettingsPage.editTemplate(${t.id})">Edit</button>
-                        <button type="button" class="btn btn-sm btn-secondary" data-write onclick="SettingsPage.sendTestTemplate(${t.id})" title="Send this template with sample data to your From Email address">Send Test</button>
+                        <button type="button" class="btn btn-sm btn-secondary" data-admin data-write onclick="SettingsPage.sendTestTemplate(${t.id})" title="Send this template with sample data to your From Email address">Send Test</button>
                     </td>
                 </tr>`).join('')}</tbody>
             </table></div>`;
@@ -4886,9 +5132,14 @@ const SettingsPage = {
 
     async editTemplate(id) {
         let t, invoices = [], estimates = [];
+        // the preview is an administrator's, so only one asks for a document
+        // to preview against
+        const admin = SettingsPage._isAdmin();
         try {
             t = await API.get(`/email-templates/${id}`);
-            if (t.template_type === 'invoice') {
+            if (!admin) {
+                // nothing to pick
+            } else if (t.template_type === 'invoice') {
                 // Enough to pick one to preview against; the endpoint would
                 // otherwise return up to 500, each with its lines.
                 invoices = await API.get('/invoices?is_sales_receipt=false&limit=50&include_lines=false');
@@ -4897,7 +5148,9 @@ const SettingsPage = {
             }
         } catch (err) { toast(err.message, 'error'); return; }
         openModal('Edit Email Template', `
-            <form id="email-template-editor" onsubmit="SettingsPage.saveTemplate(event, ${id})">
+            <form id="email-template-editor" data-admin-fields onsubmit="SettingsPage.saveTemplate(event, ${id})">
+                <div class="hidden" data-admin-note style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">Email templates are changed by an administrator.</div>
+                <div data-admin id="email-template-wip-note" style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">Email templates are still a work in progress. Please review the preview carefully before sending.</div>
                 <div class="form-grid">
                     <div class="form-group"><label>Name (fixed template key)</label>
                         <input name="name" value="${escapeHtml(t.name)}" readonly style="background:var(--gray-100);"></div>
@@ -4908,14 +5161,14 @@ const SettingsPage = {
                     <div class="form-group full-width"><label>Body Template (HTML + Jinja2) ${SettingsPage._hintWithId(SettingsPage._templateVariablesHelp(t), 'Body Template', 'email-template-variables-help')}</label>
                         <textarea name="body_template" rows="10" aria-describedby="email-template-variables-help" style="font-family:monospace; font-size:11px;">${escapeHtml(t.body_template)}</textarea></div>
                 </div>
-                ${t.template_type === 'invoice' ? `<div style="margin-top:12px;">
+                ${admin && t.template_type === 'invoice' ? `<div style="margin-top:12px;">
                     <label>Preview against ${T('invoice')}
                         <select id="email-template-invoice">${invoices.map(inv => `<option value="${inv.id}">#${escapeHtml(inv.invoice_number)} — ${escapeHtml(inv.customer_name || '')}</option>`).join('')}</select></label>
                     <button type="button" class="btn btn-secondary" aria-describedby="email-template-preview-help" onclick="SettingsPage.previewTemplate()" ${invoices.length ? '' : 'disabled'}>Preview</button>
                     ${SettingsPage._hintWithId('Renders what you have typed, without saving or sending.', 'Preview', 'email-template-preview-help')}
                     <div id="email-template-preview"></div>
                 </div>` : ''}
-                ${t.template_type === 'estimate' ? `<div style="margin-top:12px;">
+                ${admin && t.template_type === 'estimate' ? `<div style="margin-top:12px;">
                     <label>Preview against estimate
                         <select id="email-template-estimate">${estimates.map(est => `<option value="${est.id}">#${escapeHtml(est.estimate_number)} — ${escapeHtml(est.customer_name || '')}</option>`).join('')}</select></label>
                     <button type="button" class="btn btn-secondary"${estimates.length ? ' aria-describedby="email-template-preview-help"' : ''} onclick="SettingsPage.previewTemplate()" ${estimates.length ? '' : 'disabled'}>Preview</button>
@@ -4924,18 +5177,32 @@ const SettingsPage = {
                 </div>` : ''}
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Save Template</button>
+                    <button type="submit" class="btn btn-primary" data-admin>Save Template</button>
                 </div>
             </form>`);
     },
 
+    // The contact names a template can use (#1959).
+    _contactVariablesHelp() {
+        return `{{ contact_name }} is the contact the email is addressed to: the Attn contact on the document, or the first contact that receives this kind of document, or the first contact; with no contacts it reads the same as {{ customer_name }}.
+                    {{ contact1_name }}, {{ contact2_name }} and {{ contact3_name }} are the ${T('customer').toLowerCase()}'s contacts in the order its page lists them, each blank when there is none.`;
+    },
+
     // What a template can use (#977: behind the Body Template's tortoise).
     _templateVariablesHelp(t) {
+        // the pay stub email (#1950) is given no amount and no number
+        if (t.template_type === 'pay_stub') {
+            return `For the pay stub email: {{ employee_first_name }}, {{ employee_name }}, {{ pay_date }}, {{ period_start }}, {{ period_end }},
+                    {{ password_hint }}, {{ company.company_name }}, {{ company.display_name }}. Filter: | fdate
+                    <br><span>{{ password_hint }} is the sentence that says how the password is formed for this employee (the company's rule, or the password you gave them); keep it in the email. The template has no pay amounts, rates, Social Security digits or passwords to use, by design.</span>`;
+        }
         return `${t.template_type !== 'estimate' ? `Variables: {{ invoice.invoice_number }}, {{ invoice.total }}, {{ invoice.due_date }}, {{ customer_name }},
                     {{ company.company_name }}, {{ company.display_name }}, {{ doc_label }}, {{ pay_url }}. Filters: | currency, | fdate
+                    <br><span>${SettingsPage._contactVariablesHelp()}</span>
                     <br><span>{{ doc_label }} reads &ldquo;Invoice&rdquo; or &ldquo;Sales Receipt&rdquo; to match the document.
                     {{ pay_url }} is only set when a payment provider is enabled &mdash; guard it with {% if pay_url %}.</span>` : `For an estimate: {{ estimate.estimate_number }}, {{ estimate.date }}, {{ estimate.expiration_date }}, {{ estimate.total }}, {{ customer_name }},
                     {{ company.company_name }}, {{ company.display_name }}, {{ doc_label }}. Filters: | currency, | fdate
+                    <br><span>${SettingsPage._contactVariablesHelp()}</span>
                     <br><span>{{ estimate.expiration_date }} can be empty &mdash; guard it with {% if estimate.expiration_date %}. The Message typed in the send dialog goes above the template.</span>`}`;
     },
 
@@ -4983,7 +5250,7 @@ const SettingsPage = {
                 ${note}
                 <iframe id="email-template-rendered" sandbox="" title="Template preview" style="width:100%;height:320px;border:1px solid var(--gray-300);background:white;"></iframe>`;
             const frame = document.getElementById('email-template-rendered');
-            if (frame) frame.srcdoc = p.html_body;
+            if (frame) drawEmailPreview(frame, p.html_body);
         } catch (err) { toast(err.message, 'error'); }
     },
 
@@ -7276,6 +7543,8 @@ SettingsPage.saveCostType = async function (id) {
     } catch (err) { toast(err.message, 'error'); }
 };
 
+// The Code box (new-ct-code) has its spelling check off: macOS then neither
+// curls a typed quote nor corrects the code (#1944).
 SettingsPage.addCostType = async function () {
     const code = (document.getElementById('new-ct-code')?.value || '').trim();
     const name = (document.getElementById('new-ct-name')?.value || '').trim();
