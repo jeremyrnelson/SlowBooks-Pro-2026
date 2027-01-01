@@ -906,6 +906,85 @@ def check_undeposited_funds(db: Session, as_of: date, today: date, t) -> Check:
 # ── Inventory ────────────────────────────────────────────────────────────
 
 
+def _stock_posting_gaps(db: Session, rows) -> list[dict]:
+    """Where stock moved by one amount and the ledger by another, the largest
+    first. `rows` is every (entry, net) on an inventory account. An entry and
+    the movements it belongs with (the same entry, the same source document,
+    the entry a reversal names) are compared together, so a document that was
+    edited or voided is judged by what it leaves. Groups that moved no item
+    are the caller's to report."""
+    from app.models.items import InventoryMovement, Item
+    from app.services.voids import TRANSACTION_KEYED_VOIDS
+
+    parent: dict = {}
+
+    def find(key):
+        while parent.setdefault(key, key) != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def join(a, b):
+        parent[find(a)] = find(b)
+
+    def source_key(source_type, source_id):
+        return ("source", (source_type or "").removesuffix("_void"), source_id)
+
+    for txn, _ in rows:
+        key = ("entry", txn.id)
+        find(key)
+        if txn.source_id is None:
+            continue
+        if txn.source_type in TRANSACTION_KEYED_VOIDS:
+            join(key, ("entry", txn.source_id))
+        else:
+            join(key, source_key(txn.source_type, txn.source_id))
+
+    # what each movement changed its item's value by
+    held: dict[int, Decimal] = {}
+    changes = []
+    for mv in db.query(InventoryMovement).order_by(InventoryMovement.id):
+        value = _d(mv.balance_qty) * _d(mv.balance_avg_cost)
+        key = ("movement", mv.id)
+        find(key)
+        if mv.transaction_id is not None:
+            join(key, ("entry", mv.transaction_id))
+        if mv.source_id is not None:
+            join(key, source_key(mv.source_type, mv.source_id))
+        changes.append((key, mv.item_id, value - held.get(mv.item_id, ZERO)))
+        held[mv.item_id] = value
+
+    moved: dict = {}
+    items: dict = {}
+    for key, item_id, change in changes:
+        root = find(key)
+        moved[root] = moved.get(root, ZERO) + change
+        items.setdefault(root, item_id)
+    posted: dict = {}
+    entries: dict = {}
+    for txn, net in rows:
+        root = find(("entry", txn.id))
+        posted[root] = posted.get(root, ZERO) + _d(net)
+        entries.setdefault(root, txn)
+
+    out = []
+    for root, value in moved.items():
+        ledger = posted.get(root, ZERO)
+        gap = _q(ledger - value)
+        if gap == ZERO:
+            continue
+        why = (
+            f"The ledger's Inventory changed by {_money(ledger)} and the "
+            f"stock's value by {_money(value)}."
+        )
+        if root in entries:
+            out.append(_txn_doc(entries[root], gap, why))
+        else:
+            item = db.get(Item, items[root])
+            out.append(_doc("item", item.id, item.name, gap, why))
+    return sorted(out, key=lambda d: -abs(d["amount"]))
+
+
 def check_inventory(db: Session, as_of: date, today: date, t) -> Check:
     """Inventory valuation (every tracked item's quantity × average cost) =
     the ledger's Inventory, the figures the valuation report shows."""
@@ -956,10 +1035,11 @@ def check_inventory(db: Session, as_of: date, today: date, t) -> Check:
             qty, avg = _d(item.quantity_on_hand), _d(item.avg_cost)
             # an inactive item with stock is in the valuation (#1804), so it
             # is no difference to explain
-            if last is not None and (
-                _d(last.balance_qty) != qty or _d(last.balance_avg_cost) != avg
-            ):
-                moved = _d(last.balance_qty) * _d(last.balance_avg_cost)
+            if last is None:
+                continue
+            moved = _d(last.balance_qty) * _d(last.balance_avg_cost)
+            # a drift of less than a cent explains no difference
+            if _q(qty * avg - moved) != ZERO:
                 out.append(
                     _doc(
                         "item",
@@ -968,6 +1048,28 @@ def check_inventory(db: Session, as_of: date, today: date, t) -> Check:
                         qty * avg - moved,
                         f"Its quantity × average cost is {_money(qty * avg)}; "
                         f"its movements leave {_money(moved)}.",
+                    )
+                )
+        # Stock left on an item that is no longer tracked: the ledger still
+        # holds its value and the valuation leaves it out.
+        untracked = db.query(Item).filter(Item.track_inventory.isnot(True))
+        for item in untracked.filter(Item.movements.any()):
+            last = (
+                db.query(InventoryMovement)
+                .filter(InventoryMovement.item_id == item.id)
+                .order_by(InventoryMovement.id.desc())
+                .first()
+            )
+            left = _d(last.balance_qty) * _d(last.balance_avg_cost)
+            if _q(left) != ZERO:
+                out.append(
+                    _doc(
+                        "item",
+                        item.id,
+                        item.name,
+                        -left,
+                        f"Inventory tracking is off, so the {_money(left)} its "
+                        "movements leave is not in the valuation.",
                     )
                 )
         # Postings on an inventory account that moved no item.
@@ -1039,6 +1141,7 @@ def check_inventory(db: Session, as_of: date, today: date, t) -> Check:
                     "so the ledger changed and the valuation did not.",
                 )
             )
+        out.extend(_stock_posting_gaps(db, rows))
         return out
 
     return _row(
